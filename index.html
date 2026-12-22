@@ -74,7 +74,7 @@ select{display:block;margin-top:5px;width:100%}
     .stage{height:auto;min-height:0;border-radius:5px}
     .stage p{margin:0;padding:4px;font-size:.72rem}
     .controls{margin-top:0}
-    .framing{display:grid;grid-template-columns:repeat(3,minmax(0,1fr))}
+    .framing{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}
     button,select,.download{min-height:36px;padding:4px 6px;font-size:.74rem;line-height:1.2}
     label,small,output{font-size:.71rem}
     /* The lens column is wider: device names are long, the other values are short. */
@@ -150,7 +150,6 @@ select{display:block;margin-top:5px;width:100%}
     <div class="row framing" role="group" aria-label="녹화 구도">
       <button id="auto" aria-pressed="true">공 자동 추적</button>
       <button id="left" aria-pressed="false">왼쪽 고정</button>
-      <button id="all" aria-pressed="false">전체 고정</button>
       <button id="right" aria-pressed="false">오른쪽 고정</button>
       <button id="zoomTest" aria-pressed="false">좌우 줌 테스트</button>
     </div>
@@ -490,14 +489,14 @@ const demo = document.createElement('canvas');
 demo.width = 1280;
 demo.height = 720;
 const demoContext = demo.getContext('2d', {alpha: false});
-const label = {all: '전체 코트', left: '왼쪽 반코트', right: '오른쪽 반코트'};
+const label = {all: '전체 코트', center: '코트 중앙', left: '왼쪽 반코트', right: '오른쪽 반코트'};
 const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
 const even = value => Math.max(2, 2 * Math.floor(value / 2));
 const status = message => { get('status').textContent = message; };
 let source = null, cameraStream = null, demoStart, inputWidth = 0, inputHeight = 0;
 let startingCamera = false, mediaGeneration = 0, frameRequest = null;
 let detector, ball = null, lastSample = -Infinity, lastSampleFrame = -1, lastPaint = -Infinity;
-let choice = 'auto', direction = 'all', candidate = null, votes = 0, lastSeen = -Infinity, lastSwitch = -Infinity;
+let choice = 'auto', direction = 'center', candidate = null, votes = 0, lastSeen = -Infinity, lastSwitch = -Infinity;
 let region = null, transition = null;
 const testInterval = 2000;
 let nextTestSwitch = null;
@@ -595,7 +594,8 @@ function setupInput(input, width, height) {
     lastSample = lastSeen = lastSampleFrame = lastPaint = -Infinity;
     candidate = null;
     votes = 0;
-    direction = choice === 'auto' ? 'all' : choice;
+    // Until the ball is found, auto tracking zooms in on the center line at the half-court zoom.
+    direction = choice === 'auto' ? 'center' : choice;
     lastSwitch = -Infinity;
     setupOutput();
     updateControls();
@@ -613,8 +613,10 @@ function targetRegion(side) {
     const width = (Math.max(split, 1 - split) + .05) * inputWidth;
     const wide = get('format').value === 'wide';
     const height = wide ? Math.min(inputHeight, width * 9 / 16) : inputHeight;
+    const x = side === 'left' ? 0 : side === 'right' ? inputWidth - width :
+        clamp(split * inputWidth - width / 2, 0, inputWidth - width);
     return {
-        x: side === 'left' ? 0 : inputWidth - width,
+        x,
         y: (inputHeight - height) * Number(get('vertical').value) / 100,
         width, height
     };
@@ -679,19 +681,19 @@ function updateControls() {
     get('zoomTest').disabled = busy;
     get('zoomTest').textContent = testing ? '줌 테스트 종료' : '좌우 줌 테스트';
     get('zoomTest').setAttribute('aria-pressed', String(testing));
-    for (const key of ['auto', 'left', 'all', 'right']) {
+    for (const key of ['auto', 'left', 'right']) {
         get(key).setAttribute('aria-pressed', String(!testing && key === choice));
     }
 }
 
-for (const key of ['auto', 'left', 'all', 'right']) {
+for (const key of ['auto', 'left', 'right']) {
     get(key).onclick = () => {
         const wasTesting = nextTestSwitch !== null;
         nextTestSwitch = null;
         choice = key;
         votes = 0;
         candidate = null;
-        if (source && (key !== 'auto' || wasTesting)) changeDirection(key === 'auto' ? 'all' : key, performance.now());
+        if (source && (key !== 'auto' || wasTesting)) changeDirection(key === 'auto' ? 'center' : key, performance.now());
         if (wasTesting && !session) status('줌 테스트를 종료했습니다.');
         updateControls();
     };
@@ -702,7 +704,7 @@ get('zoomTest').onclick = () => {
     candidate = null;
     if (nextTestSwitch !== null) {
         nextTestSwitch = null;
-        changeDirection(choice === 'auto' ? 'all' : choice, now);
+        changeDirection(choice === 'auto' ? 'center' : choice, now);
         status(session ? '줌 테스트를 종료했습니다. 녹화는 계속됩니다.' : '줌 테스트를 종료했습니다.');
     } else {
         if (!source) setupInput('empty', demo.width, demo.height);
@@ -1524,6 +1526,8 @@ get('record').onclick = async () => {
         stopRecording();
         return;
     }
+    // A recording is a real game, so the zoom test gives way to ball tracking as if that button was pressed.
+    if (nextTestSwitch !== null) get('auto').click();
     if (!window.MediaRecorder || !crop.captureStream) {
         status('이 브라우저에서 녹화할 수 없습니다. Chrome 또는 Edge에서 열어 주세요.');
         return;
