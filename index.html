@@ -501,7 +501,7 @@ let region = null, transition = null;
 const testInterval = 2000;
 let nextTestSwitch = null;
 // Long recordings are split so each part is finalized (and can be saved) without waiting for the whole game.
-const segmentLength = 10 * 60 * 1000;
+const segmentLength = 12 * 60 * 1000;
 let session = null, startingRecording = false, savedFiles = [], wakeLock = null;
 // Lens choice: '' means the browser's default back camera (facingMode environment).
 const lensKey = 'courtcam.lens';
@@ -1188,6 +1188,8 @@ function saveSegment(recording, segment) {
     if (!recording.saved) clearSavedFiles();
     recording.saved++;
     savedFiles.push({file, url: URL.createObjectURL(file), part: segment.part, extension});
+    // Stopping right after a split can finish the short new part before the long previous one.
+    savedFiles.sort((a, b) => a.part - b.part);
     showSavedFiles();
     const videoIsAvc = /\b(?:avc[13]|h264)\b/i.test(mimeType);
     const audioIsAac = /\b(?:mp4a|aac)\b/i.test(mimeType);
@@ -1565,7 +1567,7 @@ get('record').onclick = async () => {
         recording.timer = setInterval(() => nextSegment(recording), segmentLength);
         keepAwake();
         status((silent ? '마이크를 사용할 수 없어 소리 없이 녹화합니다.' : '디지털 줌 화면을 녹화 중입니다.') +
-            ' 10분마다 파일이 나뉘어 저장됩니다.');
+            ' 12분마다 파일이 나뉘어 저장됩니다. 녹화 종료를 누르면 그때까지 저장됩니다.');
     } catch {
         release();
         status('녹화를 시작할 수 없습니다.');
