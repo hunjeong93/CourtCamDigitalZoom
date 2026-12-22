@@ -37,6 +37,10 @@ button:focus-visible,select:focus-visible,input:focus-visible,a:focus-visible{ou
 .status{color:#dce7df;min-height:1.4em}
 .warn{margin:10px 0 0;font-size:.88rem;font-weight:650;color:#ffd27a}
 select{display:block;margin-top:5px;width:100%}
+.kakao{flex:1 1 100%;display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px;padding:8px 10px;border:1px solid #ffd27a;border-radius:8px;background:#342d1c;font-size:.88rem;line-height:1.35}
+.kakao p{margin:0;flex:1 1 260px;font-weight:650;color:#ffd27a}
+.kakao small{flex:1 1 100%}
+.kakao input{flex:1 1 100%;min-width:0;width:100%;font-size:16px}
 @media(min-width:751px) and (max-width:1000px){.settings{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:750px){.layout{grid-template-columns:1fr}.settings{grid-template-columns:1fr}.stage{height:clamp(140px,46vw,260px)}}
 @media (pointer:coarse) and (max-width:950px), (pointer:coarse) and (max-height:500px){
@@ -81,6 +85,13 @@ select{display:block;margin-top:5px;width:100%}
     .status{min-height:1.25em}
     .record-actions{margin-top:5px}
     .record-actions label{display:flex;align-items:center;gap:2px;min-height:36px;white-space:nowrap}
+    /* Saved-file buttons wrap together with the record button, and the save hint replaces the setup help. */
+    #files{display:contents}
+    .controls:has(#saveHint:not([hidden])) .help:not(#saveHint){display:none}
+    .kakao{gap:2px 4px;padding:3px 5px;border-radius:6px;font-size:.66rem;line-height:1.2}
+    .kakao p{flex:1 1 100%}
+    .kakao button{min-height:26px;padding:1px 6px;font-size:.66rem}
+    .kakao small{flex:1 1 140px;font-size:.62rem}
 }
 @media (pointer:coarse) and (max-height:500px) and (orientation:landscape){
     main{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,47%);grid-template-rows:auto minmax(0,1fr)}
@@ -89,6 +100,9 @@ select{display:block;margin-top:5px;width:100%}
     .panel.controls{align-self:start}
     .settings{gap:4px}
     button,select,.download,.record-actions label{min-height:32px}
+    .kakao{flex-wrap:nowrap}
+    .kakao p{flex:1 1 auto}
+    .kakao small{flex:0 1 170px}
 }
 @media (pointer:coarse) and (max-width:640px) and (orientation:landscape){
     main{grid-template-columns:minmax(0,1fr) minmax(0,58%)}
@@ -106,6 +120,14 @@ select{display:block;margin-top:5px;width:100%}
     <div class="row" aria-label="영상 입력">
       <button id="camera">카메라 열기</button>
       <button id="demo" aria-pressed="false">모의 경기</button>
+    </div>
+    <div id="kakao" class="kakao" role="region" aria-label="외부 브라우저 안내" hidden>
+      <p>카카오톡 안에서는 녹화 파일 저장이 불안정합니다. Chrome·Safari에서 열어 주세요.</p>
+      <button id="openExternal">Chrome·Safari로 열기</button>
+      <button id="copyUrl">주소 복사</button>
+      <button id="kakaoClose" aria-label="안내 닫기">닫기</button>
+      <small>안 열리면 오른쪽 위 ⋯ → '다른 브라우저로 열기'</small>
+      <input id="kakaoUrl" type="text" readonly aria-label="이 페이지 주소" hidden>
     </div>
   </header>
   <div class="layout">
@@ -157,7 +179,9 @@ select{display:block;margin-top:5px;width:100%}
       <label><input id="mic" type="checkbox" checked disabled> 마이크</label>
       <span id="files" class="row"></span>
       <button id="share" hidden>영상 공유</button>
+      <button id="saveFolder" hidden>갤러리 폴더에 저장</button>
     </div>
+    <p id="saveHint" class="help" hidden></p>
     <p id="status" class="status" role="status">카메라와 마이크는 브라우저에서 허용합니다.</p>
   </section>
 </main>
@@ -484,6 +508,23 @@ let cameras = [], savedLens = loadLens(), lensValue = savedLens?.id ?? '', camer
 // pendingStream: opened but not shown yet. autoLensFailed: an automatic lens switch that failed this visit.
 let pendingStream = null, autoLensFailed = '';
 
+// Where saved videos end up depends on the platform. iPadOS reports a Mac user agent with touch.
+function platformOf(userAgent, touchPoints) {
+    if (/iPhone|iPod|iPad/i.test(userAgent) || (/Macintosh/i.test(userAgent) && touchPoints > 1)) return 'ios';
+    if (/Android/i.test(userAgent)) return 'android';
+    return 'pc';
+}
+// Android Chrome's desktop-site mode drops "Android" from the user agent but not from userAgentData.
+// Some Android tablets default to it and then look like Linux; an ARM Linux with a touch screen is Android.
+const androidPlatform = navigator.userAgentData?.platform === 'Android' ||
+    (/^Linux (armv[78]l|aarch64)$/.test(navigator.platform) && navigator.maxTouchPoints > 0);
+const platform = androidPlatform ? 'android' :
+    platformOf(navigator.userAgent, navigator.maxTouchPoints || 0);
+const inKakao = /KAKAOTALK/i.test(navigator.userAgent);
+// savedFolder: where the current files were last saved; copyNext: next part to copy with a file picker.
+// copyLeft: parts of an unfinished round of copies into savedFolder, so a retry continues it.
+let savingFolder = false, saveEpoch = 0, savedFolder = null, copyNext = 0, copyLeft = null;
+
 // Pure helpers for lens selection. Labels are only filled in after camera permission.
 const isUltraWide = name => /ultra[\s-]*wide|초광각|울트라[\s-]*와이드/i.test(name || '');
 // Whole words only, so names like "camera2 0, facing back" match but unrelated words do not.
@@ -537,6 +578,8 @@ function saveLens(id, name) {
 
 function setupInput(input, width, height) {
     source = input;
+    // Setting up the camera again needs the framing help more than the save hint (mobile shows one).
+    if (input === 'camera') get('saveHint').hidden = true;
     inputWidth = width;
     inputHeight = height;
     const displayScale = Math.min(1, 960 / Math.max(width, height));
@@ -624,6 +667,7 @@ function updateControls() {
     get('mic').disabled = busy || !!session || source !== 'camera';
     get('format').disabled = busy || !!session;
     get('lens').disabled = busy || !!session;
+    updateSaveFolder();
     get('vertical').disabled = get('format').value !== 'wide';
     get('view').textContent = source ? label[direction] : '대기';
     get('portrait').hidden = !(source === 'camera' && inputHeight > inputWidth);
@@ -1060,8 +1104,34 @@ function localStamp(date) {
 function clearSavedFiles() {
     for (const saved of savedFiles) URL.revokeObjectURL(saved.url);
     savedFiles = [];
+    savedFolder = null;
+    copyNext = 0;
+    copyLeft = null;
     get('files').replaceChildren();
     get('share').hidden = true;
+    get('saveFolder').hidden = true;
+    get('saveHint').hidden = true;
+}
+
+// Android Chrome can write into a folder the user picks; Movies or DCIM show up in the gallery.
+function canSaveToFolder() {
+    return platform === 'android' && !!(window.showDirectoryPicker || window.showSaveFilePicker);
+}
+
+function updateSaveFolder() {
+    const button = get('saveFolder');
+    // Parts keep coming while recording; saving then would race with the next part.
+    button.disabled = savingFolder || !!session;
+    let name = '갤러리 폴더에 저장';
+    if (savedFiles.length && savedFiles.every(saved => saved.stored)) {
+        name += ' (저장됨)';
+    }
+    if (savedFiles.length > 1 && !window.showDirectoryPicker) {
+        // Without a folder picker each tap saves one part, so show which one is next.
+        const next = savedFiles.find(saved => !saved.stored);
+        name = '갤러리 폴더에 저장 (' + (next ? next.part + '부)' : savedFiles[copyNext % savedFiles.length].part + '부 사본)');
+    }
+    button.textContent = savingFolder ? '저장 중…' : name;
 }
 
 function showSavedFiles() {
@@ -1076,8 +1146,27 @@ function showSavedFiles() {
     });
     get('files').replaceChildren(...links);
     const files = savedFiles.map(saved => saved.file);
-    get('share').hidden = !(files.length && navigator.share && navigator.canShare?.({files}));
-    get('share').textContent = several ? '영상 공유 (' + files.length + '개)' : '영상 공유';
+    const canShare = !!(files.length && navigator.share && navigator.canShare?.({files}));
+    // On iOS the share sheet's "Save Video" is the way into the Photos app, for MP4 only.
+    const photos = platform === 'ios' && canShare && savedFiles.every(saved => saved.extension === 'mp4');
+    const shareName = photos ? '사진 앱에 저장' : '영상 공유';
+    get('share').hidden = !canShare;
+    get('share').textContent = several ? shareName + ' (' + files.length + '개)' : shareName;
+    get('saveFolder').hidden = !(files.length && canSaveToFolder());
+    updateSaveFolder();
+    const hints = [];
+    if (inKakao) {
+        // KakaoTalk keeps downloads in its own place, so the usual locations would be wrong.
+        hints.push('카카오톡 안에서는 저장 위치가 다를 수 있습니다. 이 파일을 먼저 저장한 뒤, 다음 녹화는 Chrome·Safari로 열어서 하세요.');
+    } else if (platform === 'ios') {
+        if (photos) hints.push("공유 화면에서 '비디오 저장'을 누르면 사진 앱에 저장됩니다.");
+        hints.push('다운로드한 파일은 파일 앱 › 다운로드에 있습니다.');
+    } else if (platform === 'android') {
+        if (canSaveToFolder()) hints.push('Movies 또는 DCIM 폴더를 고르면 갤러리에 바로 보입니다.');
+        hints.push('다운로드한 파일은 Download 폴더(갤러리 › 앨범 › 다운로드)에 있습니다.');
+    }
+    get('saveHint').textContent = hints.join(' ');
+    get('saveHint').hidden = !files.length || !hints.length;
 }
 
 function saveSegment(recording, segment) {
@@ -1114,6 +1203,8 @@ function finishSegment(recording, segment) {
 function finalizeRecording(recording) {
     recording.release();
     if (session === recording) session = null;
+    // Only after recording: opening another browser mid-recording would end it.
+    if (inKakao && recording.saved) get('kakao').hidden = false;
     if (source !== 'camera') allowSleep();
     const result = !recording.saved ? '저장할 녹화 영상이 없습니다.' :
         recording.format + ' 파일 ' + recording.saved + '개가 준비됐습니다.' +
@@ -1155,6 +1246,254 @@ get('share').onclick = async () => {
     }
 };
 
+async function writeFile(handle, file) {
+    const writable = await handle.createWritable();
+    try {
+        await writable.write(file);
+        await writable.close();
+    } catch (error) {
+        try {
+            await writable.abort?.();
+        } catch {
+            // The write already failed; report that error instead.
+        }
+        throw error;
+    }
+}
+
+// Korean particle for a word: object (을/를) or topic (은/는), by whether its last syllable ends in a consonant.
+function particle(word, withFinal, withoutFinal) {
+    const code = word.charCodeAt(word.length - 1) - 0xAC00;
+    return word + (code >= 0 && code < 11172 && code % 28 ? withFinal : withoutFinal);
+}
+
+// Runs a folder save alone, so two tabs never pick the same free name at once.
+function withSaveLock(task) {
+    return navigator.locks ? navigator.locks.request('courtcam-folder-save', task) : task();
+}
+
+// A name that is not in the folder yet, so an earlier save (maybe edited since) is never overwritten.
+async function freeName(folder, name) {
+    const dot = name.lastIndexOf('.');
+    const base = dot > 0 ? name.slice(0, dot) : name, extension = dot > 0 ? name.slice(dot) : '';
+    for (let n = 0; n < 100; n++) {
+        const candidate = n ? base + ' (' + n + ')' + extension : name;
+        try {
+            await folder.getFileHandle(candidate);
+        } catch (error) {
+            if (error?.name === 'NotFoundError') return candidate;
+            throw error;
+        }
+    }
+    throw new Error('No free file name');
+}
+
+get('saveFolder').onclick = async () => {
+    const list = savedFiles.slice();
+    if (!list.length || savingFolder || session) return;
+    // A recording started meanwhile owns the status line, so this save must not overwrite it.
+    const epoch = saveEpoch;
+    // Retry state (savedFolder, copyLeft, copyNext) belongs to the files, the status line to the recording.
+    const current = () => savedFiles.includes(list[0]);
+    const mine = () => epoch === saveEpoch && current();
+    const partName = item => list.length > 1 ? item.part + '부' : '파일';
+    const names = items => items.map(partName).join(', ');
+    savingFolder = true;
+    updateSaveFolder();
+    try {
+        if (window.showDirectoryPicker) {
+            // One folder choice covers every part, so a single tap saves them all.
+            let folder;
+            try {
+                folder = await window.showDirectoryPicker({id: 'courtcam', mode: 'readwrite', startIn: 'videos'});
+            } catch (error) {
+                // Cancelling and a refused write permission both end up here.
+                if (error?.name !== 'AbortError') throw error;
+                if (mine()) status('폴더를 고르지 않았습니다. 폴더에 저장할 수 없으면 다운로드 버튼으로 저장하세요.');
+                return;
+            }
+            // "stored" means saved in the last folder; another folder gets every part.
+            let same = false;
+            try {
+                same = !!savedFolder && await savedFolder.isSameEntry(folder);
+            } catch {
+                // Treat an unknown folder as a new one.
+            }
+            if (!same) {
+                for (const item of list) item.stored = false;
+                if (current()) copyLeft = null;
+            }
+            if (current()) savedFolder = folder;
+            const pending = list.filter(item => !item.stored);
+            // Everything saved: save copies, continuing an interrupted round of copies first.
+            const copying = !pending.length;
+            const targets = pending.length ? pending : copyLeft?.length ? copyLeft.slice() : list;
+            if (mine()) status('선택한 폴더에 저장 중입니다…');
+            const done = [];
+            try {
+                await withSaveLock(async () => {
+                    for (const saved of targets) {
+                        const name = await freeName(folder, saved.file.name);
+                        const handle = await folder.getFileHandle(name, {create: true});
+                        try {
+                            await writeFile(handle, saved.file);
+                        } catch (error) {
+                            // Still under the lock, so the file at this name is the one just made here.
+                            try {
+                                await folder.removeEntry(name);
+                            } catch {
+                                // Leave it; the save error is what matters.
+                            }
+                            throw error;
+                        }
+                        saved.stored = true;
+                        done.push(saved);
+                    }
+                });
+                if (copying && current()) copyLeft = null;
+            } catch {
+                if (copying && current()) copyLeft = targets.filter(item => !done.includes(item));
+                if (mine()) {
+                    const failed = names(targets.filter(item => !done.includes(item)));
+                    status((done.length ? particle(names(done), '은', '는') + ' 저장했지만 ' : '') + particle(failed, '을', '를') +
+                        ' 저장하지 못했습니다. 버튼을 다시 누르거나 다운로드 버튼으로 저장하세요.');
+                }
+                return;
+            }
+            if (mine()) status('파일 ' + done.length + '개를 ' + folder.name + ' 폴더에 저장했습니다.');
+        } else {
+            // A file picker needs its own tap, so save one part per tap; after all parts, copies in turn.
+            const pending = list.find(item => !item.stored);
+            const saved = pending || list[copyNext % list.length];
+            const options = {id: 'courtcam', suggestedName: saved.file.name, startIn: 'videos'};
+            if (saved.extension !== 'video') {
+                options.types = [{description: '동영상', accept: {[saved.file.type]: ['.' + saved.extension]}}];
+            }
+            let handle;
+            try {
+                handle = await window.showSaveFilePicker(options);
+            } catch (error) {
+                if (error?.name === 'AbortError') return;
+                throw error;
+            }
+            try {
+                await writeFile(handle, saved.file);
+            } catch {
+                // The picker already made the file and gives no way to delete it.
+                if (mine()) status('저장하지 못했습니다. 빈 파일이 생겼다면 지우고 다운로드 버튼으로 저장하세요.');
+                return;
+            }
+            saved.stored = true;
+            if (!pending && current()) copyNext++;
+            const left = list.filter(item => !item.stored).length;
+            if (mine()) status(particle(partName(saved) + (pending ? '' : ' 사본'), '을', '를') + ' 저장했습니다.' +
+                (left ? ' 버튼을 다시 눌러 다음 파일을 저장하세요.' : pending && list.length > 1 ? ' 모든 파일을 저장했습니다.' : ''));
+        }
+    } catch {
+        if (mine()) status('폴더에 저장하지 못했습니다. 다운로드 버튼으로 저장하세요.');
+    } finally {
+        savingFolder = false;
+        updateSaveFolder();
+    }
+};
+// KakaoTalk's in-app browser saves files unreliably, so offer the phone's own browser.
+const externalKey = 'courtcam.openExternal';
+let externalTimer = null;
+function openExternal() {
+    location.href = 'kakaotalk://web/openExternal?url=' + encodeURIComponent(location.href);
+}
+
+// Records that this tab tried to leave KakaoTalk and returns whether it had tried before.
+function markExternalTried() {
+    try {
+        const tried = sessionStorage.getItem(externalKey) === '1';
+        sessionStorage.setItem(externalKey, '1');
+        return tried;
+    } catch {
+        // Storage may be blocked. window.name also survives reloads in the same tab.
+        const tried = window.name === externalKey;
+        window.name = externalKey;
+        return tried;
+    }
+}
+
+function openExternalOnce() {
+    externalTimer = null;
+    // Leaving now would cut off a camera prompt or a recording; the banner stays for later.
+    if (busyForExternal()) return;
+    if (!markExternalTried()) openExternal();
+}
+
+function busyForExternal() {
+    return !!session || startingRecording || startingCamera;
+}
+
+function cancelAutoOpen() {
+    clearTimeout(externalTimer);
+    externalTimer = null;
+}
+
+async function copyAddress() {
+    const url = location.href;
+    const done = '주소를 복사했습니다. Chrome·Safari 주소창에 붙여 넣으세요.';
+    try {
+        await navigator.clipboard.writeText(url);
+        status(done);
+        return;
+    } catch {
+        // Older in-app browsers have no clipboard API; fall back to a selected text box.
+    }
+    const box = document.createElement('textarea');
+    box.value = url;
+    box.readOnly = true;
+    // iOS only copies from a focused, rendered field. 16px keeps it from zooming the page.
+    box.style.cssText = 'position:fixed;top:0;left:0;width:1px;height:1px;font-size:16px;opacity:.01';
+    document.body.append(box);
+    box.focus();
+    box.select();
+    box.setSelectionRange(0, url.length);
+    let copied = false;
+    try {
+        copied = document.execCommand('copy');
+    } catch {
+        copied = false;
+    }
+    box.remove();
+    if (copied) {
+        status(done);
+        return;
+    }
+    // Show the address in a narrow field in the banner, selected, so it can be copied by hand.
+    const field = get('kakaoUrl');
+    field.value = url;
+    field.hidden = false;
+    field.focus();
+    field.select();
+    status('주소를 복사하지 못했습니다. 안내창의 주소를 길게 눌러 복사하세요.');
+}
+
+get('openExternal').onclick = () => {
+    cancelAutoOpen();
+    if (busyForExternal()) {
+        // Leaving the page ends the recording, and the files stay behind in KakaoTalk.
+        status('녹화를 끝내고 파일을 저장한 뒤 Chrome·Safari로 여세요.');
+        return;
+    }
+    markExternalTried();
+    openExternal();
+};
+get('copyUrl').onclick = copyAddress;
+get('kakaoClose').onclick = () => {
+    cancelAutoOpen();
+    markExternalTried();
+    get('kakao').hidden = true;
+};
+if (inKakao) {
+    // Any use of the page before the timer fires means the user chose to stay for now.
+    for (const id of ['camera', 'demo', 'record']) get(id).addEventListener('click', cancelAutoOpen);
+    get('kakao').hidden = false;
+    externalTimer = setTimeout(openExternalOnce, 300);
+}
 function createRecorder(stream, hasAudio) {
     const level = Math.ceil(crop.width / 16) * Math.ceil(crop.height / 16) > 8192 ? '32' : '28';
     const avc = ['avc1.4240' + level, 'avc1.4D40' + level, 'avc1'];
@@ -1210,6 +1549,7 @@ get('record').onclick = async () => {
             segment: null, timer: null, reason: '', stopping: false, kakao: false, format: ''};
         startSegment(recording);
         session = recording;
+        saveEpoch++;
         recording.timer = setInterval(() => nextSegment(recording), segmentLength);
         keepAwake();
         status((silent ? '마이크를 사용할 수 없어 소리 없이 녹화합니다.' : '디지털 줌 화면을 녹화 중입니다.') +
