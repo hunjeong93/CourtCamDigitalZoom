@@ -69,6 +69,7 @@ select{display:block;margin-top:5px;width:100%}
       <button id="left" aria-pressed="false">왼쪽 고정</button>
       <button id="all" aria-pressed="false">전체 고정</button>
       <button id="right" aria-pressed="false">오른쪽 고정</button>
+      <button id="zoomTest" aria-pressed="false">좌우 줌 테스트</button>
     </div>
     <div class="settings">
       <label class="range">코트 중앙선 <output id="splitValue" for="split">50%</output>
@@ -157,6 +158,8 @@ let startingCamera = false, mediaGeneration = 0, frameRequest = null;
 let detector, ball = null, lastSample = -Infinity, lastSampleFrame = -1, lastPaint = -Infinity;
 let choice = 'auto', direction = 'all', candidate = null, votes = 0, lastSeen = -Infinity, lastSwitch = -Infinity;
 let region = null, transition = null;
+const testInterval = 2000;
+let nextTestSwitch = null;
 let session = null, startingRecording = false, downloadUrl = null;
 
 function setupInput(input, width, height) {
@@ -220,7 +223,7 @@ function changeDirection(side, now) {
 }
 
 function followBall(now, position) {
-    if (choice !== 'auto') return;
+    if (choice !== 'auto' || nextTestSwitch !== null) return;
     const split = splitPoint();
     const side = position === null ? null : position < split - .055 ? 'left' : position > split + .055 ? 'right' : null;
     if (side !== candidate || now - lastSeen > 250) votes = 0;
@@ -251,18 +254,43 @@ function updateControls() {
     get('view').textContent = source ? label[direction] : '대기';
     get('placeholder').hidden = !!source;
     full.hidden = crop.hidden = !source;
-    for (const key of ['auto', 'left', 'all', 'right']) get(key).setAttribute('aria-pressed', String(key === choice));
+    const testing = nextTestSwitch !== null;
+    get('zoomTest').disabled = busy;
+    get('zoomTest').textContent = testing ? '줌 테스트 종료' : '좌우 줌 테스트';
+    get('zoomTest').setAttribute('aria-pressed', String(testing));
+    for (const key of ['auto', 'left', 'all', 'right']) {
+        get(key).setAttribute('aria-pressed', String(!testing && key === choice));
+    }
 }
 
 for (const key of ['auto', 'left', 'all', 'right']) {
     get(key).onclick = () => {
+        const wasTesting = nextTestSwitch !== null;
+        nextTestSwitch = null;
         choice = key;
         votes = 0;
         candidate = null;
-        if (source && key !== 'auto') changeDirection(key, performance.now());
+        if (source && (key !== 'auto' || wasTesting)) changeDirection(key === 'auto' ? 'all' : key, performance.now());
+        if (wasTesting && !session) status('줌 테스트를 종료했습니다.');
         updateControls();
     };
 }
+get('zoomTest').onclick = () => {
+    const now = performance.now();
+    votes = 0;
+    candidate = null;
+    if (nextTestSwitch !== null) {
+        nextTestSwitch = null;
+        changeDirection(choice === 'auto' ? 'all' : choice, now);
+        status(session ? '줌 테스트를 종료했습니다. 녹화는 계속됩니다.' : '줌 테스트를 종료했습니다.');
+    } else {
+        if (!source) setupInput('empty', demo.width, demo.height);
+        changeDirection('left', now);
+        nextTestSwitch = now + testInterval;
+        status('공 위치와 관계없이 2초마다 왼쪽·오른쪽 구도를 전환합니다.');
+    }
+    updateControls();
+};
 for (const id of ['split', 'vertical']) {
     get(id).oninput = () => {
         get(id + 'Value').textContent = get(id).value + '%';
@@ -293,6 +321,7 @@ function drawDemo(now) {
     context.beginPath();
     context.arc(640, 360, 79, 0, Math.PI * 2);
     context.stroke();
+    if (source === 'empty' || nextTestSwitch !== null) return;
     const elapsed = (now - demoStart) / 1000;
     const x = 640 - 430 * Math.cos(elapsed * Math.PI / 4);
     const y = 360 + 84 * Math.sin(elapsed * 2.4);
@@ -360,6 +389,10 @@ function tick(now) {
         return;
     }
     lastPaint = now;
+    if (nextTestSwitch !== null && now >= nextTestSwitch) {
+        changeDirection(direction === 'left' ? 'right' : 'left', now);
+        nextTestSwitch = now + testInterval;
+    }
     if (!camera) drawDemo(now);
     const image = camera ? video : demo;
     if (now - lastSample >= 95 && (!camera || video.currentTime !== lastSampleFrame)) {
@@ -381,6 +414,7 @@ function closeSource() {
     video.pause();
     video.srcObject = null;
     source = null;
+    nextTestSwitch = null;
     if (frameRequest !== null) cancelAnimationFrame(frameRequest);
     frameRequest = null;
     get('ball').textContent = '공 위치 —';
