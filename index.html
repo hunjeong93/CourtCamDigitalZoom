@@ -37,6 +37,63 @@ button:focus-visible,select:focus-visible,input:focus-visible,a:focus-visible{ou
 .status{color:#dce7df;min-height:1.4em}
 select{display:block;margin-top:5px;width:100%}
 @media(max-width:750px){.layout{grid-template-columns:1fr}.settings{grid-template-columns:1fr}.stage{height:clamp(140px,46vw,260px)}}
+@media (pointer:coarse) and (max-width:950px), (pointer:coarse) and (max-height:500px){
+    main{
+        display:flex;
+        flex-direction:column;
+        gap:6px;
+        min-height:100svh;
+        height:100dvh;
+        padding:max(6px,env(safe-area-inset-top)) max(7px,env(safe-area-inset-right))
+                max(6px,env(safe-area-inset-bottom)) max(7px,env(safe-area-inset-left));
+        font-size:13px;
+        -webkit-text-size-adjust:100%;
+        text-size-adjust:100%;
+    }
+    header{flex:none;margin:0;gap:4px}
+    h1{font-size:clamp(17px,5vw,23px);line-height:1.2}
+    h2{font-size:.79rem}
+    .row,.panel-title{gap:4px}
+    .layout{
+        flex:1 1 0;
+        min-height:0;
+        grid-template-columns:1fr;
+        grid-template-rows:repeat(2,minmax(0,1fr));
+        gap:5px;
+    }
+    .panel{padding:6px;border-radius:8px}
+    .layout .panel{display:grid;grid-template-rows:auto minmax(0,1fr);min-height:0}
+    .panel-title{margin-bottom:3px;min-height:0}
+    .stage{height:auto;min-height:0;border-radius:5px}
+    .stage p{margin:0;padding:4px;font-size:.72rem}
+    .controls{margin-top:0}
+    .framing{display:grid;grid-template-columns:repeat(3,minmax(0,1fr))}
+    button,select,.download{min-height:36px;padding:4px 6px;font-size:.74rem;line-height:1.2}
+    label,small,output{font-size:.71rem}
+    .settings{grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;margin-top:6px;align-items:end}
+    .range{gap:2px 4px}
+    .range input{min-height:26px}
+    select{margin-top:2px}
+    .help,.status{margin-top:5px;font-size:.68rem;line-height:1.25}
+    .status{min-height:1.25em}
+    .record-actions{margin-top:5px}
+    .record-actions label{display:flex;align-items:center;gap:2px;min-height:36px;white-space:nowrap}
+}
+@media (pointer:coarse) and (max-height:500px) and (orientation:landscape){
+    main{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,43%);grid-template-rows:auto minmax(0,1fr)}
+    header{grid-column:1/-1}
+    .layout{grid-template-columns:repeat(2,minmax(0,1fr));grid-template-rows:minmax(0,1fr)}
+    .panel.controls{align-self:start}
+    .settings{gap:4px}
+    button,select,.download,.record-actions label{min-height:32px}
+}
+@media (pointer:coarse) and (max-width:640px) and (orientation:landscape){
+    main{grid-template-columns:minmax(0,1fr) minmax(0,58%)}
+    .layout{grid-template-columns:1fr;grid-template-rows:repeat(2,minmax(0,1fr))}
+}
+@media (pointer:coarse) and (max-height:540px) and (orientation:portrait){
+    .layout{grid-template-columns:repeat(2,minmax(0,1fr));grid-template-rows:minmax(0,1fr)}
+}
 </style>
 </head>
 <body>
@@ -64,7 +121,7 @@ select{display:block;margin-top:5px;width:100%}
     </section>
   </div>
   <section class="panel controls" aria-label="구도와 녹화 설정">
-    <div class="row" role="group" aria-label="녹화 구도">
+    <div class="row framing" role="group" aria-label="녹화 구도">
       <button id="auto" aria-pressed="true">공 자동 추적</button>
       <button id="left" aria-pressed="false">왼쪽 고정</button>
       <button id="all" aria-pressed="false">전체 고정</button>
@@ -86,10 +143,11 @@ select{display:block;margin-top:5px;width:100%}
       </label>
     </div>
     <p class="help">카메라에 양쪽 골대가 모두 들어오게 한 뒤, 초록색 점선이 실제 코트 중앙에 오도록 맞추세요. 추적 중 공이 가려지면 마지막 구도를 유지합니다.</p>
-    <div class="row controls">
+    <div class="row controls record-actions">
       <button id="record" class="record" disabled>● 녹화</button>
       <label><input id="mic" type="checkbox" checked disabled> 마이크</label>
       <a id="download" class="download" hidden>다운로드</a>
+      <button id="share" hidden>영상 공유</button>
     </div>
     <p id="status" class="status" role="status">카메라와 마이크는 브라우저에서 허용합니다.</p>
   </section>
@@ -160,7 +218,7 @@ let choice = 'auto', direction = 'all', candidate = null, votes = 0, lastSeen = 
 let region = null, transition = null;
 const testInterval = 2000;
 let nextTestSwitch = null;
-let session = null, startingRecording = false, downloadUrl = null;
+let session = null, startingRecording = false, downloadUrl = null, downloadFile = null;
 
 function setupInput(input, width, height) {
     source = input;
@@ -487,23 +545,46 @@ function stopRecording(reason = '') {
 }
 
 function saveRecording(recording) {
-    const mimeType = recording.chunks[0]?.type || recording.recorder.mimeType;
-    const file = new Blob(recording.chunks, {type: mimeType});
-    if (!file.size) return false;
+    // File sharing expects the plain container MIME type, without codec parameters.
+    const mimeType = recording.chunks.find(chunk => chunk.type.includes('codecs'))?.type ||
+        recording.recorder.mimeType || recording.chunks[0]?.type || 'application/octet-stream';
+    const container = mimeType.split(';')[0].trim().toLowerCase();
+    const extension = container === 'video/mp4' ? 'mp4' : container === 'video/webm' ? 'webm' : 'video';
+    const name = 'CourtCam-Zoom-' + recording.started.toISOString().slice(0, 19).replace(/:/g, '-') + '.' + extension;
+    const file = new File(recording.chunks, name, {type: container});
+    if (!file.size) return '';
     if (downloadUrl) URL.revokeObjectURL(downloadUrl);
-    const extension = mimeType.includes('mp4') ? 'mp4' : mimeType.includes('webm') ? 'webm' : 'video';
+    downloadFile = file;
     downloadUrl = URL.createObjectURL(file);
     const link = get('download');
     link.href = downloadUrl;
-    link.download = 'CourtCam-Zoom-' + recording.started.toISOString().slice(0, 19).replace(/:/g, '-') + '.' + extension;
+    link.download = file.name;
     link.textContent = extension.toUpperCase() + ' 다운로드';
     link.hidden = false;
-    return true;
+    get('share').hidden = !(navigator.share && navigator.canShare?.({files: [file]}));
+    const videoIsAvc = /\b(?:avc[13]|h264)\b/i.test(mimeType);
+    const audioIsAac = /\b(?:mp4a|aac)\b/i.test(mimeType);
+    if (extension === 'mp4' && videoIsAvc && (!recording.hasAudio || audioIsAac)) {
+        return recording.hasAudio ? 'MP4(H.264/AAC)가 준비됐습니다.' : 'MP4(H.264, 무음)가 준비됐습니다.';
+    }
+    return extension.toUpperCase() + ' 영상이 준비됐습니다. 이 브라우저의 녹화 형식은 카카오톡에서 지원되지 않을 수 있습니다.';
 }
 
-function createRecorder(stream) {
-    const formats = ['video/mp4', 'video/webm'].filter(type => MediaRecorder.isTypeSupported(type));
-    for (const mimeType of [...formats, '']) {
+get('share').onclick = async () => {
+    if (!downloadFile) return;
+    try {
+        await navigator.share({files: [downloadFile]});
+    } catch (error) {
+        if (error.name !== 'AbortError') status('영상 공유를 열 수 없습니다. 다운로드 버튼으로 파일을 먼저 저장하세요.');
+    }
+};
+
+function createRecorder(stream, hasAudio) {
+    const level = Math.ceil(crop.width / 16) * Math.ceil(crop.height / 16) > 8192 ? '32' : '28';
+    const avc = ['avc1.4240' + level, 'avc1.4D40' + level, 'avc1'];
+    const formats = avc.map(codec => 'video/mp4;codecs="' + codec + (hasAudio ? ',mp4a.40.2' : '') + '"');
+    formats.push('video/webm', 'video/mp4');
+    for (const mimeType of [...formats.filter(type => MediaRecorder.isTypeSupported(type)), '']) {
         try {
             const recorder = new MediaRecorder(stream, mimeType ? {mimeType} : undefined);
             recorder.start(1000);
@@ -548,8 +629,9 @@ get('record').onclick = async () => {
         }
         canvasStream = crop.captureStream(30);
         const input = new MediaStream([...canvasStream.getVideoTracks(), ...(micStream?.getAudioTracks() ?? [])]);
-        const recorder = createRecorder(input);
-        const recording = {recorder, chunks: [], started: new Date(), reason: '', stopping: false};
+        const hasAudio = input.getAudioTracks().length > 0;
+        const recorder = createRecorder(input, hasAudio);
+        const recording = {recorder, hasAudio, chunks: [], started: new Date(), reason: '', stopping: false};
         session = recording;
         recorder.ondataavailable = event => { if (event.data.size) recording.chunks.push(event.data); };
         recorder.onerror = () => stopRecording('녹화 중 오류가 발생했습니다. ');
@@ -557,7 +639,7 @@ get('record').onclick = async () => {
             release();
             session = null;
             const saved = saveRecording(recording);
-            status(recording.reason + (saved ? '다운로드 버튼으로 녹화 파일을 저장하세요.' : '저장할 녹화 영상이 없습니다.'));
+            status(recording.reason + (saved || '저장할 녹화 영상이 없습니다.'));
             updateControls();
         };
         status(silent ? '마이크를 사용할 수 없어 소리 없이 녹화합니다.' : '디지털 줌 화면을 녹화 중입니다.');
