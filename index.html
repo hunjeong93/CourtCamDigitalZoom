@@ -35,6 +35,7 @@ button:focus-visible,select:focus-visible,input:focus-visible,a:focus-visible{ou
 .record{background:#963b43;border-color:#aa5960}
 .help,.status{font-size:.88rem;color:var(--muted);line-height:1.45;margin:10px 0 0}
 .status{color:#dce7df;min-height:1.4em}
+.warn{margin:10px 0 0;font-size:.88rem;font-weight:650;color:#ffd27a}
 select{display:block;margin-top:5px;width:100%}
 @media(max-width:750px){.layout{grid-template-columns:1fr}.settings{grid-template-columns:1fr}.stage{height:clamp(140px,46vw,260px)}}
 @media (pointer:coarse) and (max-width:950px), (pointer:coarse) and (max-height:500px){
@@ -74,7 +75,7 @@ select{display:block;margin-top:5px;width:100%}
     .range{gap:2px 4px}
     .range input{min-height:26px}
     select{margin-top:2px}
-    .help,.status{margin-top:5px;font-size:.68rem;line-height:1.25}
+    .help,.status,.warn{margin-top:5px;font-size:.68rem;line-height:1.25}
     .status{min-height:1.25em}
     .record-actions{margin-top:5px}
     .record-actions label{display:flex;align-items:center;gap:2px;min-height:36px;white-space:nowrap}
@@ -142,11 +143,12 @@ select{display:block;margin-top:5px;width:100%}
         </select>
       </label>
     </div>
+    <p id="portrait" class="warn" role="alert" hidden>휴대폰을 가로로 돌려 주세요. 세로 화면에서는 왼쪽·오른쪽 반코트가 제대로 나뉘지 않고, 녹화 중에 방향을 바꾸면 녹화가 끝납니다.</p>
     <p class="help">카메라에 양쪽 골대가 모두 들어오게 한 뒤, 초록색 점선이 실제 코트 중앙에 오도록 맞추세요. 추적 중 공이 가려지면 마지막 구도를 유지합니다.</p>
     <div class="row controls record-actions">
       <button id="record" class="record" disabled>● 녹화</button>
       <label><input id="mic" type="checkbox" checked disabled> 마이크</label>
-      <a id="download" class="download" hidden>다운로드</a>
+      <span id="files" class="row"></span>
       <button id="share" hidden>영상 공유</button>
     </div>
     <p id="status" class="status" role="status">카메라와 마이크는 브라우저에서 허용합니다.</p>
@@ -155,44 +157,292 @@ select{display:block;margin-top:5px;width:100%}
 <video id="video" muted autoplay playsinline hidden></video>
 <script>
 'use strict';
-function createDetector(w,h,track=true){
- const pitch=w+2, mask=new Uint8Array(pitch*(h+2)), queue=new Int32Array(w*h);
- const offsets=[-pitch-1,-pitch,-pitch+1,-1,1,pitch-1,pitch,pitch+1];
- let last=null,miss=0;
- return pixels=>{
-  for(let y=0;y<h;y++)for(let x=0;x<w;x++){
-   const i=4*(y*w+x),r=pixels[i],g=pixels[i+1],b=pixels[i+2];
-   mask[(y+1)*pitch+x+1]=(r>85&&r-g>32&&r-b>50&&g>=b-12)?(g-b>17?2:1):0;
-  }
-  const result=[null,null,null], scores=[0,0,0];
-  for(let seed=0;seed<mask.length;seed++){
-   if(!mask[seed])continue;
-   let n=1,orange=mask[seed]===2?1:0,l=w,r=0,t=h,b=0;
-   queue[0]=seed;mask[seed]=0;
-   for(let j=0;j<n;j++){
-    const p=queue[j],x=p%pitch-1,y=Math.floor(p/pitch)-1;
-    l=Math.min(l,x);r=Math.max(r,x);t=Math.min(t,y);b=Math.max(b,y);
-    for(const d of offsets){
-     const k=p+d;
-     if(!mask[k])continue;
-     if(mask[k]===2)orange++;
-     mask[k]=0;queue[n++]=k;
+function componentScan(width, height) {
+    const stride = width + 2;
+    const cells = new Uint8Array(stride * (height + 2));
+    const queue = new Int32Array(width * height);
+    const neighbors = [-stride - 1, -stride, -stride + 1, -1, 1, stride - 1, stride, stride + 1];
+    const index = (x, y) => (y + 1) * stride + x + 1;
+    function scan(visit) {
+        for (let seed = stride + 1; seed < cells.length - stride; seed++) {
+            if (!cells[seed]) continue;
+            let left = width, right = 0, top = height, bottom = 0, total = 1, detail = cells[seed] - 1;
+            queue[0] = seed;
+            cells[seed] = 0;
+            for (let step = 0; step < total; step++) {
+                const point = queue[step];
+                const x = point % stride - 1, y = Math.floor(point / stride) - 1;
+                left = Math.min(left, x);
+                right = Math.max(right, x);
+                top = Math.min(top, y);
+                bottom = Math.max(bottom, y);
+                for (const offset of neighbors) {
+                    const next = point + offset;
+                    if (!cells[next]) continue;
+                    detail += cells[next] - 1;
+                    cells[next] = 0;
+                    queue[total++] = next;
+                }
+            }
+            visit(left, top, right - left + 1, bottom - top + 1, total, detail);
+        }
     }
-   }
-   const dx=r-l+1,dy=b-t+1,a=dx/dy,f=n/(dx*dy),x=(l+dx/2)/w,y=(t+dy/2)/h;
-   if(dx<5||dy<2||dx>w/3)continue;
-   let key=0,score=0;
-   if(a>=.75&&a<=1.33&&f>=.43&&f<=.92&&2*orange>=n&&dx<=w/7){
-    score=Math.sqrt(dx)/(1+3*Math.abs(1-a)+4*Math.abs(f-.75));
-    if(track&&last)score/=1+6*Math.hypot(last.x-x,last.y-y);
-   }else if(a>=2.4&&a<=24&&dx>=10&&f>=.18&&y<.75){
-    key=x<.5?1:2;score=dx*f;
-   }
-   if(score>scores[key]){scores[key]=score;result[key]={x,y,l,t,dx,dy}}
-  }
-  if(result[0]){last=result[0];miss=0}else if(++miss>=3)last=null;
-  return result;
- };
+    return {cells, index, scan};
+}
+
+function findBallCandidates(width, height) {
+    const map = componentScan(width, height);
+    const scale = Math.min(width, height);
+    return pixels => {
+        for (let y = 0; y < height; y++) {
+            let point = map.index(0, y);
+            for (let x = 0; x < width; x++, point++) {
+                const i = 4 * (y * width + x);
+                const r = pixels[i], g = pixels[i + 1], b = pixels[i + 2];
+                const red = r - g, orange = g - b;
+                // Require chroma in addition to brightness so wood grain and white lines contribute less.
+                map.cells[point] = r > 78 && red > 28 && r - b > 47 && orange > 7 &&
+                    r - b > .39 * r ? (orange > 14 ? 2 : 1) : 0;
+            }
+        }
+        const balls = [];
+        map.scan((left, top, w, h, area, orange) => {
+            const aspect = w / h, fill = area / (w * h);
+            if (Math.min(w, h) < 3 || Math.max(w, h) > .11 * scale ||
+                aspect < .55 || aspect > 1.85 || fill < .42 || (area > 20 && fill > .95) || orange < .25 * area) return;
+            const quality = 1 / (1 + Math.abs(Math.log(aspect)) + 2 * Math.abs(fill - .76));
+            balls.push({x: left + w / 2, y: top + h / 2, size: Math.sqrt(area), quality});
+        });
+        return balls.sort((a, b) => b.quality - a.quality).slice(0, 40);
+    };
+}
+
+// A fixed viewpoint lets foreground silhouettes provide player locations without a downloaded model.
+function findMovingPlayers(width, height) {
+    const scale = Math.min(width, height), step = Math.max(3, Math.round(scale / 112));
+    const columns = Math.floor(width / step), rows = Math.floor(height / step);
+    const map = componentScan(columns, rows);
+    const tiles = new Uint8Array(columns * rows);
+    const background = new Float32Array(tiles.length * 3);
+    const previous = new Uint8Array(background.length);
+    let initialized = false;
+    return pixels => {
+        let changed = 0;
+        for (let y = 0; y < rows; y++) {
+            for (let x = 0; x < columns; x++) {
+                const cell = y * columns + x, at = cell * 3;
+                const pixel = 4 * ((y * step + (step >> 1)) * width + x * step + (step >> 1));
+                let difference = 0, motion = 0;
+                for (let c = 0; c < 3; c++) {
+                    const value = pixels[pixel + c];
+                    const delta = value - background[at + c];
+                    difference += Math.abs(delta);
+                    motion += Math.abs(value - previous[at + c]);
+                    background[at + c] += initialized ? delta * (Math.abs(delta) > 20 ? .045 : .19) : delta;
+                    previous[at + c] = value;
+                }
+                tiles[cell] = initialized && (difference > 68 || motion > 75) ? (motion > 53 ? 2 : 1) : 0;
+                if (tiles[cell] === 2) changed++;
+            }
+        }
+        // A moving camera or a broad exposure jump invalidates associations in the old shot.
+        const sceneChanged = initialized && changed > tiles.length * .38;
+        initialized = !sceneChanged;
+        if (sceneChanged) return {players: [], sceneChanged};
+        for (let y = 0; y < rows; y++) {
+            for (let x = 0; x < columns; x++) {
+                const i = y * columns + x;
+                const bridge = (x > 0 && x < columns - 1 && tiles[i - 1] && tiles[i + 1]) ||
+                    (y > 0 && y < rows - 1 && tiles[i - columns] && tiles[i + columns]);
+                map.cells[map.index(x, y)] = tiles[i] || (bridge ? 1 : 0);
+            }
+        }
+        const players = [];
+        map.scan((left, top, w, h, area, moving) => {
+            const pixelHeight = h * step, pixelWidth = w * step;
+            if (pixelHeight < .052 * scale || pixelHeight > .58 * scale || w > h * 1.1 ||
+                w < 2 || area < w * h * .23 || moving < Math.max(2, area * .035)) return;
+            players.push({x: (left + w / 2) * step, y: (top + h / 2) * step,
+                width: pixelWidth, height: pixelHeight, size: pixelHeight});
+        });
+        return {players: players.slice(0, 24), sceneChanged};
+    };
+}
+
+function trackObjects(lifetime, maxStep, sizeWeight) {
+    let tracks = [];
+    return (detections, now, reset = false) => {
+        tracks = reset ? [] : tracks.filter(track => now - track.time <= lifetime);
+        const pairs = [];
+        for (const track of tracks) {
+            const elapsed = now - track.time;
+            const predictionTime = Math.min(elapsed, 240);
+            for (const item of detections) {
+                const distance = Math.hypot(item.x - track.item.x, item.y - track.item.y);
+                const error = Math.hypot(item.x - track.item.x - track.vx * predictionTime,
+                    item.y - track.item.y - track.vy * predictionTime);
+                const sizeChange = Math.abs(Math.log(item.size / track.item.size));
+                const gate = maxStep * (1 + Math.min(.8, Math.max(0, elapsed - 100) / 310));
+                if (sizeChange <= .85 && distance <= gate * 1.5 && error <= gate) {
+                    pairs.push({track, item, cost: error + .3 * distance + sizeChange * sizeWeight});
+                }
+            }
+        }
+        pairs.sort((a, b) => a.cost - b.cost);
+        const updated = new Set(), used = new Set();
+        for (const {track, item} of pairs) {
+            if (updated.has(track) || used.has(item)) continue;
+            const duration = Math.max(1, now - track.time);
+            const dx = item.x - track.item.x, dy = item.y - track.item.y;
+            track.vx = .25 * track.vx + .75 * dx / duration;
+            track.vy = .25 * track.vy + .75 * dy / duration;
+            track.item = item;
+            track.time = now;
+            track.history = track.history.filter(point => now - point.time <= 660);
+            track.history.push({x: item.x, y: item.y, time: now});
+            updated.add(track);
+            used.add(item);
+        }
+        for (const item of detections) {
+            if (used.has(item)) continue;
+            tracks.push({item, started: now, time: now, vx: 0, vy: 0, history: [{x: item.x, y: item.y, time: now}]});
+        }
+        return tracks;
+    };
+}
+
+function createGameTracker(width, height) {
+    const scale = Math.min(width, height);
+    const detectBalls = findBallCandidates(width, height);
+    const detectPlayers = findMovingPlayers(width, height);
+    const ballsAt = trackObjects(530, scale * .16, scale * .07);
+    const playersAt = trackObjects(530, scale * .10, scale * .06);
+    let active = null, carrier = null, carrierVotes = 0, lastBall = null, proposal = null, proposalVotes = 0;
+
+    function playerNear(track, players) {
+        const {x, y} = track.item;
+        let best = null, lowest = Infinity;
+        for (const player of players) {
+            const body = player.item;
+            const dx = Math.max(0, Math.abs(x - body.x) - body.width / 2);
+            const dy = Math.max(0, Math.abs(y - body.y) - body.height / 2);
+            const distance = Math.hypot(dx, dy);
+            if (distance > Math.max(scale * .019, body.height * .56)) continue;
+            const separation = Math.abs(x - body.x) * .25;
+            const velocity = Math.min(scale * .022, Math.abs(track.vx - player.vx) * 95);
+            const cost = distance + separation + velocity;
+            if (cost < lowest) {
+                best = player;
+                lowest = cost;
+            }
+        }
+        return best;
+    }
+
+    function movement(track) {
+        const first = track.history[0], last = track.item;
+        let distance = 0, changes = 0, previous = first;
+        for (const point of track.history) {
+            const step = Math.hypot(point.x - previous.x, point.y - previous.y);
+            if (step >= Math.max(1.2, scale * .003)) changes++;
+            distance += step;
+            previous = point;
+        }
+        return {changes, distance, span: Math.hypot(last.x - first.x, last.y - first.y)};
+    }
+
+    function observe(track, now) {
+        if (track.player && carrier?.track === track.player) carrierVotes++;
+        else {
+            carrierVotes = track.player ? 1 : 0;
+            carrier = track.player ? {track: track.player} : null;
+        }
+        if (carrier) {
+            carrier.dx = track.item.x - carrier.track.item.x;
+            carrier.dy = track.item.y - carrier.track.item.y;
+        }
+        active = track;
+        lastBall = {...track.item, vx: track.vx, vy: track.vy, time: now};
+        proposal = null;
+        proposalVotes = 0;
+        return {x: lastBall.x / width, y: lastBall.y / height, estimated: false};
+    }
+
+    function estimate(now, players) {
+        const missing = now - lastBall.time;
+        if (carrierVotes >= 2 && players.includes(carrier.track) && now - carrier.track.time <= 200) {
+            const body = carrier.track.item;
+            return {x: body.x + carrier.dx, y: body.y + carrier.dy, player: true};
+        }
+        const travel = Math.min(missing, 360);
+        return {x: lastBall.x + lastBall.vx * travel, y: lastBall.y + lastBall.vy * travel, player: false};
+    }
+
+    return (pixels, now) => {
+        const {players, sceneChanged} = detectPlayers(pixels);
+        const people = playersAt(players, now, sceneChanged);
+        const tracks = ballsAt(sceneChanged ? [] : detectBalls(pixels), now, sceneChanged);
+        if (sceneChanged) {
+            active = carrier = lastBall = proposal = null;
+            carrierVotes = proposalVotes = 0;
+            return null;
+        }
+        const visiblePeople = people.filter(player => player.time === now);
+        const visible = tracks.filter(track => track.time === now);
+        for (const track of visible) {
+            track.player = playerNear(track, visiblePeople);
+            const motion = movement(track);
+            if (track.player && motion.changes >= 2 && motion.span > scale * .014) track.withPlayerAt = now;
+            track.moving = motion.changes >= 3 && motion.distance > scale * .038 &&
+                (motion.span > scale * .018 || track.player);
+            track.linked = now - (track.withPlayerAt ?? -Infinity) <= 800;
+            track.score = Math.min(2, motion.distance / (scale * .15)) + (track.player ? .65 : 0) + track.item.quality * .2;
+        }
+
+        if (lastBall && now - lastBall.time <= 1350) {
+            const missing = now - lastBall.time;
+            if (visible.includes(active) && missing <= 240) return observe(active, now);
+            const expected = estimate(now, people);
+            const radius = scale * (expected.player ? .075 : .12 + missing / 10000);
+            // A newly visible candidate moving with the same carrier can resume the old track
+            // before it has accumulated enough history to be selected as a new game ball.
+            const withCarrier = expected.player && visible.find(track => {
+                const first = track.history[0];
+                return track.player === carrier.track && track.started > lastBall.time &&
+                    Math.hypot(track.item.x - first.x, track.item.y - first.y) > scale * .008 &&
+                    Math.abs(Math.log(track.item.size / lastBall.size)) < .5 &&
+                    Math.hypot(track.item.x - expected.x, track.item.y - expected.y) < radius * .65;
+            });
+            if (withCarrier) return observe(withCarrier, now);
+            const plausible = visible.filter(track => track.moving &&
+                (track.linked || track === active || missing < 550) &&
+                Math.hypot(track.item.x - expected.x, track.item.y - expected.y) <= radius);
+            plausible.sort((a, b) => Math.hypot(a.item.x - expected.x, a.item.y - expected.y) -
+                Math.hypot(b.item.x - expected.x, b.item.y - expected.y));
+            if (plausible[0] && (expected.player && plausible[0].player === carrier.track || plausible[0] === active)) {
+                return observe(plausible[0], now);
+            }
+            if (plausible[0] && plausible[0] === proposal && ++proposalVotes >= 2) return observe(proposal, now);
+            if (plausible[0] !== proposal) {
+                proposal = plausible[0] ?? null;
+                proposalVotes = 1;
+            }
+            return {x: Math.max(0, Math.min(1, expected.x / width)),
+                y: Math.max(0, Math.min(1, expected.y / height)), estimated: true};
+        }
+
+        active = carrier = lastBall = null;
+        carrierVotes = 0;
+        const eligible = visible.filter(track => track.moving && track.linked).sort((a, b) => b.score - a.score);
+        // With two comparable moving balls near players, wait for clearer evidence.
+        const top = eligible[0] && (!eligible[1] || eligible[0].score - eligible[1].score > .35) ? eligible[0] : null;
+        if (top && top === proposal && ++proposalVotes >= 2) return observe(top, now);
+        if (top !== proposal) {
+            proposal = top;
+            proposalVotes = 1;
+        }
+        return null;
+    };
 }
 </script>
 <script>
@@ -218,7 +468,9 @@ let choice = 'auto', direction = 'all', candidate = null, votes = 0, lastSeen = 
 let region = null, transition = null;
 const testInterval = 2000;
 let nextTestSwitch = null;
-let session = null, startingRecording = false, downloadUrl = null, downloadFile = null;
+// Long recordings are split so each part is finalized (and can be saved) without waiting for the whole game.
+const segmentLength = 10 * 60 * 1000;
+let session = null, startingRecording = false, savedFiles = [], wakeLock = null;
 
 function setupInput(input, width, height) {
     source = input;
@@ -227,10 +479,10 @@ function setupInput(input, width, height) {
     const displayScale = Math.min(1, 960 / Math.max(width, height));
     full.width = Math.max(1, Math.round(width * displayScale));
     full.height = Math.max(1, Math.round(height * displayScale));
-    const sampleScale = Math.min(1, 640 / Math.max(width, height));
+    const sampleScale = Math.min(1, 800 / Math.max(width, height));
     sample.width = Math.max(1, Math.round(width * sampleScale));
     sample.height = Math.max(1, Math.round(height * sampleScale));
-    detector = createDetector(sample.width, sample.height);
+    detector = createGameTracker(sample.width, sample.height);
     ball = null;
     lastSample = lastSeen = lastSampleFrame = lastPaint = -Infinity;
     candidate = null;
@@ -310,6 +562,7 @@ function updateControls() {
     get('format').disabled = busy || !!session;
     get('vertical').disabled = get('format').value !== 'wide';
     get('view').textContent = source ? label[direction] : '대기';
+    get('portrait').hidden = !(source === 'camera' && inputHeight > inputWidth);
     get('placeholder').hidden = !!source;
     full.hidden = crop.hidden = !source;
     const testing = nextTestSwitch !== null;
@@ -354,6 +607,8 @@ for (const id of ['split', 'vertical']) {
         get(id + 'Value').textContent = get(id).value + '%';
         candidate = null;
         votes = 0;
+        // The half-court width follows the center line. The output size is fixed while recording.
+        if (id === 'split' && source && !session) setupOutput();
     };
 }
 get('format').onchange = () => {
@@ -382,15 +637,33 @@ function drawDemo(now) {
     if (source === 'empty' || nextTestSwitch !== null) return;
     const elapsed = (now - demoStart) / 1000;
     const x = 640 - 430 * Math.cos(elapsed * Math.PI / 4);
-    const y = 360 + 84 * Math.sin(elapsed * 2.4);
+    const y = 368 + 24 * Math.sin(elapsed * 6.6);
     for (let i = 0; i < 6; i++) {
+        const px = clamp(x + (i - 2.5) * 108, 57, 1195);
+        const py = 180 + (i % 3) * 130 + 12 * Math.sin(elapsed + i);
         context.fillStyle = i % 2 ? '#32395d' : '#f3efde';
-        context.fillRect(clamp(x + (i - 2.5) * 118, 55, 1195), 225 + (i % 3) * 130 + 12 * Math.sin(elapsed + i), 23, 34);
+        context.fillRect(px - 12, py, 24, 62);
+        context.fillStyle = '#604935';
+        context.fillRect(px - 6, py - 14, 12, 14);
     }
+    // The carrier moves with the small game ball. The larger sideline balls never enter play.
+    const covered = elapsed % 4 > 2.75 && elapsed % 4 < 3.45;
+    const bodyX = x + (covered ? 0 : -31), bodyY = 343 + 7 * Math.sin(elapsed * 3);
+    context.fillStyle = '#384268';
+    context.fillRect(bodyX - 15, bodyY - 31, 30, 76);
+    context.fillStyle = '#604935';
+    context.fillRect(bodyX - 7, bodyY - 49, 14, 18);
     context.fillStyle = '#ff8021';
-    context.beginPath();
-    context.arc(x, y, 14, 0, Math.PI * 2);
-    context.fill();
+    for (const [bx, by, radius] of [[116, 659, 17], [1118, 666, 19], [1180, 668, 16]]) {
+        context.beginPath();
+        context.arc(bx, by, radius, 0, Math.PI * 2);
+        context.fill();
+    }
+    if (!covered) {
+        context.beginPath();
+        context.arc(x, y, 13, 0, Math.PI * 2);
+        context.fill();
+    }
 }
 
 function drawCrop(image, now) {
@@ -427,9 +700,11 @@ function drawFull(image) {
     if (ball) {
         const x = ball.x * full.width, y = ball.y * full.height;
         fullContext.strokeStyle = '#ffdb61';
+        if (ball.estimated) fullContext.setLineDash([3, 3]);
         fullContext.beginPath();
         fullContext.arc(x, y, 9, 0, Math.PI * 2);
         fullContext.stroke();
+        fullContext.setLineDash([]);
     }
 }
 
@@ -442,7 +717,9 @@ function tick(now) {
     if (camera && (video.readyState < 2 || !video.videoWidth || !video.videoHeight)) return;
     if (camera && (video.videoWidth !== inputWidth || video.videoHeight !== inputHeight)) {
         // The region is defined in source pixels. Keep the output dimensions stable while recording.
-        stopRecording('카메라 해상도가 바뀌어 녹화를 종료했습니다. ');
+        const rotated = video.videoWidth === inputHeight && video.videoHeight === inputWidth;
+        stopRecording(rotated ? '휴대폰 방향이 바뀌어 녹화를 종료했습니다. 가로로 둔 상태에서 다시 녹화하세요. ' :
+            '카메라 해상도가 바뀌어 녹화를 종료했습니다. ');
         setupInput('camera', video.videoWidth, video.videoHeight);
         return;
     }
@@ -457,16 +734,40 @@ function tick(now) {
         lastSample = now;
         lastSampleFrame = video.currentTime;
         sampleContext.drawImage(image, 0, 0, sample.width, sample.height);
-        [ball] = detector(sampleContext.getImageData(0, 0, sample.width, sample.height).data);
-        get('ball').textContent = ball ? '공 위치 ' + Math.round(ball.x * 100) + '%' : '공 위치 —';
-        followBall(now, ball?.x ?? null);
+        ball = detector(sampleContext.getImageData(0, 0, sample.width, sample.height).data, now);
+        get('ball').textContent = ball?.estimated ? '가림 · 구도 유지' :
+            ball ? '경기 공 ' + Math.round(ball.x * 100) + '%' : '경기 공 탐색';
+        // Occlusion estimates preserve identity. They cannot trigger a new shot on their own.
+        followBall(now, ball && !ball.estimated ? ball.x : null);
     }
     drawCrop(image, now);
     drawFull(image);
 }
 
+// Screen auto-lock hides the page, which stops recording. Keep the screen on while filming.
+async function keepAwake() {
+    if (!navigator.wakeLock || wakeLock || document.hidden || (source !== 'camera' && !session)) return;
+    try {
+        const lock = await navigator.wakeLock.request('screen');
+        if (source !== 'camera' && !session) {
+            lock.release().catch(() => {});
+            return;
+        }
+        wakeLock = lock;
+        lock.addEventListener('release', () => { if (wakeLock === lock) wakeLock = null; });
+    } catch {
+        // Not allowed (for example, battery saver). The status text tells the user to keep the screen on.
+    }
+}
+
+function allowSleep() {
+    wakeLock?.release().catch(() => {});
+    wakeLock = null;
+}
+
 function closeSource() {
     mediaGeneration++;
+    if (!session) allowSleep();
     cameraStream?.getTracks().forEach(track => track.stop());
     cameraStream = null;
     video.pause();
@@ -495,8 +796,10 @@ get('camera').onclick = async () => {
     updateControls();
     status('카메라 권한을 기다리는 중입니다.');
     try {
+        // Prefer 1080p so frame processing and H.264 encoding can keep up during recording.
         const capture = await navigator.mediaDevices.getUserMedia({
-            video: {facingMode: {ideal: 'environment'}, width: {ideal: 3840}, height: {ideal: 2160}, frameRate: {ideal: 30}}, audio: false
+            video: {facingMode: {ideal: 'environment'}, width: {ideal: 1920}, height: {ideal: 1080},
+                frameRate: {ideal: 30, max: 30}}, audio: false
         });
         if (mediaGeneration !== generation) {
             capture.getTracks().forEach(track => track.stop());
@@ -513,7 +816,9 @@ get('camera').onclick = async () => {
             closeSource();
             if (!session) status('카메라 연결이 끊겼습니다.');
         }, {once: true});
-        status('카메라 연결됨 · ' + inputWidth + ' × ' + inputHeight);
+        keepAwake();
+        status('카메라 연결됨 · ' + inputWidth + ' × ' + inputHeight +
+            (navigator.wakeLock ? '' : ' · 화면이 꺼지면 녹화가 멈추니 자동 잠금을 꺼 주세요.'));
     } catch (error) {
         if (mediaGeneration !== generation) return;
         closeSource();
@@ -533,47 +838,118 @@ get('demo').onclick = () => {
     closeSource();
     demoStart = performance.now();
     setupInput('demo', demo.width, demo.height);
-    status('모의 경기 영상으로 자동 전환과 녹화를 시험할 수 있습니다.');
+    status('예비 공이 놓여 있고 경기 공이 잠깐 가려지는 장면에서 자동 추적을 시험할 수 있습니다.');
 };
 
 function stopRecording(reason = '') {
     if (!session || session.stopping) return;
     session.stopping = true;
     session.reason = reason;
-    if (session.recorder.state !== 'inactive') session.recorder.stop();
+    clearInterval(session.timer);
+    if (session.segment.recorder.state !== 'inactive') session.segment.recorder.stop();
+    else if (session.pending === 0) finalizeRecording(session);
     updateControls();
 }
 
-function saveRecording(recording) {
+function localStamp(date) {
+    const pad = value => String(value).padStart(2, '0');
+    return date.getFullYear() + '-' + pad(date.getMonth() + 1) + '-' + pad(date.getDate()) + '_' +
+        pad(date.getHours()) + '-' + pad(date.getMinutes()) + '-' + pad(date.getSeconds());
+}
+
+function clearSavedFiles() {
+    for (const saved of savedFiles) URL.revokeObjectURL(saved.url);
+    savedFiles = [];
+    get('files').replaceChildren();
+    get('share').hidden = true;
+}
+
+function showSavedFiles() {
+    const several = savedFiles.length > 1;
+    const links = savedFiles.map(({file, url, part, extension}) => {
+        const link = document.createElement('a');
+        link.className = 'download';
+        link.href = url;
+        link.download = file.name;
+        link.textContent = several ? part + '부 다운로드' : extension.toUpperCase() + ' 다운로드';
+        return link;
+    });
+    get('files').replaceChildren(...links);
+    const files = savedFiles.map(saved => saved.file);
+    get('share').hidden = !(files.length && navigator.share && navigator.canShare?.({files}));
+    get('share').textContent = several ? '영상 공유 (' + files.length + '개)' : '영상 공유';
+}
+
+function saveSegment(recording, segment) {
     // File sharing expects the plain container MIME type, without codec parameters.
-    const mimeType = recording.chunks.find(chunk => chunk.type.includes('codecs'))?.type ||
-        recording.recorder.mimeType || recording.chunks[0]?.type || 'application/octet-stream';
+    const mimeType = segment.chunks.find(chunk => chunk.type.includes('codecs'))?.type ||
+        segment.recorder.mimeType || segment.chunks[0]?.type || 'application/octet-stream';
     const container = mimeType.split(';')[0].trim().toLowerCase();
     const extension = container === 'video/mp4' ? 'mp4' : container === 'video/webm' ? 'webm' : 'video';
-    const name = 'CourtCam-Zoom-' + recording.started.toISOString().slice(0, 19).replace(/:/g, '-') + '.' + extension;
-    const file = new File(recording.chunks, name, {type: container});
-    if (!file.size) return '';
-    if (downloadUrl) URL.revokeObjectURL(downloadUrl);
-    downloadFile = file;
-    downloadUrl = URL.createObjectURL(file);
-    const link = get('download');
-    link.href = downloadUrl;
-    link.download = file.name;
-    link.textContent = extension.toUpperCase() + ' 다운로드';
-    link.hidden = false;
-    get('share').hidden = !(navigator.share && navigator.canShare?.({files: [file]}));
+    const name = 'CourtCam-Zoom-' + localStamp(recording.started) + '_part' + segment.part + '.' + extension;
+    const file = new File(segment.chunks, name, {type: container});
+    segment.chunks = [];
+    if (!file.size) return;
+    // The previous recording's files stay available until the new recording produces its first part.
+    if (!recording.saved) clearSavedFiles();
+    recording.saved++;
+    savedFiles.push({file, url: URL.createObjectURL(file), part: segment.part, extension});
+    showSavedFiles();
     const videoIsAvc = /\b(?:avc[13]|h264)\b/i.test(mimeType);
     const audioIsAac = /\b(?:mp4a|aac)\b/i.test(mimeType);
-    if (extension === 'mp4' && videoIsAvc && (!recording.hasAudio || audioIsAac)) {
-        return recording.hasAudio ? 'MP4(H.264/AAC)가 준비됐습니다.' : 'MP4(H.264, 무음)가 준비됐습니다.';
+    recording.kakao = extension === 'mp4' && videoIsAvc && (!recording.hasAudio || audioIsAac);
+    recording.format = recording.kakao ? (recording.hasAudio ? 'MP4(H.264/AAC)' : 'MP4(H.264, 무음)') : extension.toUpperCase();
+}
+
+function finishSegment(recording, segment) {
+    saveSegment(recording, segment);
+    recording.pending--;
+    if (!recording.stopping) {
+        status(segment.part + '부를 저장했습니다. ' + recording.part + '부를 녹화 중입니다.');
+        return;
     }
-    return extension.toUpperCase() + ' 영상이 준비됐습니다. 이 브라우저의 녹화 형식은 카카오톡에서 지원되지 않을 수 있습니다.';
+    if (recording.pending === 0) finalizeRecording(recording);
+}
+
+function finalizeRecording(recording) {
+    recording.release();
+    if (session === recording) session = null;
+    if (source !== 'camera') allowSleep();
+    const result = !recording.saved ? '저장할 녹화 영상이 없습니다.' :
+        recording.format + ' 파일 ' + recording.saved + '개가 준비됐습니다.' +
+        (recording.kakao ? '' : ' 이 브라우저의 녹화 형식은 카카오톡에서 지원되지 않을 수 있습니다.');
+    status(recording.reason + result);
+    updateControls();
+}
+
+function startSegment(recording) {
+    const recorder = createRecorder(recording.input, recording.hasAudio);
+    const segment = {recorder, chunks: [], part: ++recording.part};
+    recording.pending++;
+    recording.segment = segment;
+    recorder.ondataavailable = event => { if (event.data.size) segment.chunks.push(event.data); };
+    recorder.onerror = () => stopRecording('녹화 중 오류가 발생했습니다. ');
+    recorder.onstop = () => finishSegment(recording, segment);
+}
+
+function nextSegment(recording) {
+    if (recording.stopping || session !== recording) return;
+    const previous = recording.segment;
+    try {
+        // Start the next part before stopping the current one so no frames are lost between files.
+        startSegment(recording);
+    } catch {
+        stopRecording('다음 파일을 시작하지 못해 녹화를 종료했습니다. ');
+        return;
+    }
+    if (previous.recorder.state !== 'inactive') previous.recorder.stop();
 }
 
 get('share').onclick = async () => {
-    if (!downloadFile) return;
+    const files = savedFiles.map(saved => saved.file);
+    if (!files.length) return;
     try {
-        await navigator.share({files: [downloadFile]});
+        await navigator.share({files});
     } catch (error) {
         if (error.name !== 'AbortError') status('영상 공유를 열 수 없습니다. 다운로드 버튼으로 파일을 먼저 저장하세요.');
     }
@@ -630,19 +1006,14 @@ get('record').onclick = async () => {
         canvasStream = crop.captureStream(30);
         const input = new MediaStream([...canvasStream.getVideoTracks(), ...(micStream?.getAudioTracks() ?? [])]);
         const hasAudio = input.getAudioTracks().length > 0;
-        const recorder = createRecorder(input, hasAudio);
-        const recording = {recorder, hasAudio, chunks: [], started: new Date(), reason: '', stopping: false};
+        const recording = {input, hasAudio, release, started: new Date(), part: 0, pending: 0, saved: 0,
+            segment: null, timer: null, reason: '', stopping: false, kakao: false, format: ''};
+        startSegment(recording);
         session = recording;
-        recorder.ondataavailable = event => { if (event.data.size) recording.chunks.push(event.data); };
-        recorder.onerror = () => stopRecording('녹화 중 오류가 발생했습니다. ');
-        recorder.onstop = () => {
-            release();
-            session = null;
-            const saved = saveRecording(recording);
-            status(recording.reason + (saved || '저장할 녹화 영상이 없습니다.'));
-            updateControls();
-        };
-        status(silent ? '마이크를 사용할 수 없어 소리 없이 녹화합니다.' : '디지털 줌 화면을 녹화 중입니다.');
+        recording.timer = setInterval(() => nextSegment(recording), segmentLength);
+        keepAwake();
+        status((silent ? '마이크를 사용할 수 없어 소리 없이 녹화합니다.' : '디지털 줌 화면을 녹화 중입니다.') +
+            ' 10분마다 파일이 나뉘어 저장됩니다.');
     } catch {
         release();
         status('녹화를 시작할 수 없습니다.');
@@ -654,6 +1025,7 @@ get('record').onclick = async () => {
 
 document.addEventListener('visibilitychange', () => {
     if (document.hidden) stopRecording('촬영 화면을 벗어나 녹화를 종료했습니다. ');
+    else keepAwake();
 });
 window.addEventListener('pagehide', () => {
     stopRecording();
