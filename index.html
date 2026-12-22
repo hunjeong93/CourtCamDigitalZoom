@@ -37,6 +37,7 @@ button:focus-visible,select:focus-visible,input:focus-visible,a:focus-visible{ou
 .status{color:#dce7df;min-height:1.4em}
 .warn{margin:10px 0 0;font-size:.88rem;font-weight:650;color:#ffd27a}
 select{display:block;margin-top:5px;width:100%}
+.share-tip{position:fixed;top:max(10px,env(safe-area-inset-top));left:50%;transform:translateX(-50%);z-index:10;width:max-content;max-width:calc(100% - 20px);padding:10px 14px;border:1px solid #ffd27a;border-radius:10px;background:#342d1c;color:#ffd27a;font-weight:700;text-align:center;box-shadow:0 4px 16px #0008}
 .kakao{flex:1 1 100%;display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px;padding:8px 10px;border:1px solid #ffd27a;border-radius:8px;background:#342d1c;font-size:.88rem;line-height:1.35}
 .kakao p{margin:0;flex:1 1 260px;font-weight:650;color:#ffd27a}
 .kakao small{flex:1 1 100%}
@@ -182,6 +183,7 @@ select{display:block;margin-top:5px;width:100%}
       <button id="saveFolder" hidden>갤러리 폴더에 저장</button>
     </div>
     <p id="saveHint" class="help" hidden></p>
+    <p id="shareTip" class="share-tip" role="status" hidden>아래 목록에서 ‘비디오 저장’을 누르세요</p>
     <p id="status" class="status" role="status">카메라와 마이크는 브라우저에서 허용합니다.</p>
   </section>
 </main>
@@ -1149,6 +1151,7 @@ function showSavedFiles() {
     const canShare = !!(files.length && navigator.share && navigator.canShare?.({files}));
     // On iOS the share sheet's "Save Video" is the way into the Photos app, for MP4 only.
     const photos = platform === 'ios' && canShare && savedFiles.every(saved => saved.extension === 'mp4');
+    get('share').dataset.photos = photos ? '1' : '';
     const shareName = photos ? '사진 앱에 저장' : '영상 공유';
     get('share').hidden = !canShare;
     get('share').textContent = several ? shareName + ' (' + files.length + '개)' : shareName;
@@ -1239,10 +1242,15 @@ function nextSegment(recording) {
 get('share').onclick = async () => {
     const files = savedFiles.map(saved => saved.file);
     if (!files.length) return;
+    // The share sheet is the only way into Photos, so say which entry saves the video while it is open.
+    const tip = get('shareTip');
+    tip.hidden = get('share').dataset.photos !== '1';
     try {
         await navigator.share({files});
     } catch (error) {
         if (error.name !== 'AbortError') status('영상 공유를 열 수 없습니다. 다운로드 버튼으로 파일을 먼저 저장하세요.');
+    } finally {
+        tip.hidden = true;
     }
 };
 
