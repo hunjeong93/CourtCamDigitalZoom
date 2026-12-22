@@ -1,0 +1,549 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#15191b">
+<title>CourtCam 디지털 줌</title>
+<style>
+:root{color-scheme:dark;font-family:system-ui,sans-serif;background:#15191b;color:#eef1ef;--panel:#202628;--line:#3e4b4b;--muted:#b4c1bf;--green:#b9ef85}
+*{box-sizing:border-box}
+body{margin:0}
+main{max-width:1260px;margin:auto;padding:clamp(14px,3vw,34px)}
+[hidden]{display:none!important}
+h1{margin:0;font-size:clamp(27px,6vw,43px);letter-spacing:-.045em}
+h2{margin:0;font-size:1rem}
+header,.row,.panel-title{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+header{justify-content:space-between;margin-bottom:16px}
+.layout{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:12px}
+.panel{min-width:0;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:13px}
+.panel-title{justify-content:space-between;margin-bottom:10px;min-height:24px}
+.stage{position:relative;display:grid;place-items:center;height:clamp(160px,30vw,320px);border-radius:8px;overflow:hidden;background:#111617}
+.stage canvas{width:100%;height:100%;object-fit:contain;position:absolute;inset:0}
+.stage p{text-align:center;padding:12px;color:var(--muted)}
+.controls{margin-top:12px}
+.settings{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;margin-top:13px}
+.range{display:grid;grid-template-columns:1fr auto;gap:4px 8px;align-items:center}
+.range input{grid-column:1/-1;width:100%;margin:0;accent-color:var(--green)}
+label,small,output{color:var(--muted);font-size:.88rem}
+output{font-variant-numeric:tabular-nums}
+button,select,.download{font:inherit;font-weight:650;background:#2b3435;color:inherit;border:1px solid var(--line);border-radius:7px;min-height:44px;padding:8px 12px;text-decoration:none}
+button,.download{cursor:pointer}
+button:disabled{opacity:.45;cursor:default}
+button[aria-pressed=true]{background:var(--green);border-color:var(--green);color:#192415}
+button:focus-visible,select:focus-visible,input:focus-visible,a:focus-visible{outline:2px solid var(--green);outline-offset:3px}
+.record{background:#963b43;border-color:#aa5960}
+.help,.status{font-size:.88rem;color:var(--muted);line-height:1.45;margin:10px 0 0}
+.status{color:#dce7df;min-height:1.4em}
+select{display:block;margin-top:5px;width:100%}
+@media(max-width:750px){.layout{grid-template-columns:1fr}.settings{grid-template-columns:1fr}.stage{height:clamp(140px,46vw,260px)}}
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>CourtCam 디지털 줌</h1>
+    <div class="row" aria-label="영상 입력">
+      <button id="camera">카메라 열기</button>
+      <button id="demo" aria-pressed="false">모의 경기</button>
+    </div>
+  </header>
+  <div class="layout">
+    <section class="panel" aria-labelledby="fullTitle">
+      <div class="panel-title"><h2 id="fullTitle">고정 카메라 · 전체 코트</h2><small id="ball">공 위치 —</small></div>
+      <div class="stage">
+        <canvas id="full" hidden aria-label="전체 코트와 녹화 구도 위치"></canvas>
+        <p id="placeholder">카메라를 열거나 모의 경기를 시작하세요.</p>
+      </div>
+    </section>
+    <section class="panel" aria-labelledby="cropTitle">
+      <div class="panel-title"><h2 id="cropTitle">녹화 화면</h2><small id="view" role="status">대기</small></div>
+      <div class="stage">
+        <canvas id="crop" hidden aria-label="실제로 파일에 녹화되는 화면"></canvas>
+      </div>
+    </section>
+  </div>
+  <section class="panel controls" aria-label="구도와 녹화 설정">
+    <div class="row" role="group" aria-label="녹화 구도">
+      <button id="auto" aria-pressed="true">공 자동 추적</button>
+      <button id="left" aria-pressed="false">왼쪽 고정</button>
+      <button id="all" aria-pressed="false">전체 고정</button>
+      <button id="right" aria-pressed="false">오른쪽 고정</button>
+    </div>
+    <div class="settings">
+      <label class="range">코트 중앙선 <output id="splitValue" for="split">50%</output>
+        <input id="split" type="range" min="35" max="65" value="50">
+      </label>
+      <label class="range">가로 화면의 상하 위치 <output id="verticalValue" for="vertical">50%</output>
+        <input id="vertical" type="range" min="0" max="100" value="50" disabled>
+      </label>
+      <label>녹화 구도
+        <select id="format">
+          <option value="full">반코트 세로 전체</option>
+          <option value="wide">가로 16:9</option>
+        </select>
+      </label>
+    </div>
+    <p class="help">카메라에 양쪽 골대가 모두 들어오게 한 뒤, 초록색 점선이 실제 코트 중앙에 오도록 맞추세요. 추적 중 공이 가려지면 마지막 구도를 유지합니다.</p>
+    <div class="row controls">
+      <button id="record" class="record" disabled>● 녹화</button>
+      <label><input id="mic" type="checkbox" checked disabled> 마이크</label>
+      <a id="download" class="download" hidden>다운로드</a>
+    </div>
+    <p id="status" class="status" role="status">카메라와 마이크는 브라우저에서 허용합니다.</p>
+  </section>
+</main>
+<video id="video" muted autoplay playsinline hidden></video>
+<script>
+'use strict';
+function createDetector(w,h,track=true){
+ const pitch=w+2, mask=new Uint8Array(pitch*(h+2)), queue=new Int32Array(w*h);
+ const offsets=[-pitch-1,-pitch,-pitch+1,-1,1,pitch-1,pitch,pitch+1];
+ let last=null,miss=0;
+ return pixels=>{
+  for(let y=0;y<h;y++)for(let x=0;x<w;x++){
+   const i=4*(y*w+x),r=pixels[i],g=pixels[i+1],b=pixels[i+2];
+   mask[(y+1)*pitch+x+1]=(r>85&&r-g>32&&r-b>50&&g>=b-12)?(g-b>17?2:1):0;
+  }
+  const result=[null,null,null], scores=[0,0,0];
+  for(let seed=0;seed<mask.length;seed++){
+   if(!mask[seed])continue;
+   let n=1,orange=mask[seed]===2?1:0,l=w,r=0,t=h,b=0;
+   queue[0]=seed;mask[seed]=0;
+   for(let j=0;j<n;j++){
+    const p=queue[j],x=p%pitch-1,y=Math.floor(p/pitch)-1;
+    l=Math.min(l,x);r=Math.max(r,x);t=Math.min(t,y);b=Math.max(b,y);
+    for(const d of offsets){
+     const k=p+d;
+     if(!mask[k])continue;
+     if(mask[k]===2)orange++;
+     mask[k]=0;queue[n++]=k;
+    }
+   }
+   const dx=r-l+1,dy=b-t+1,a=dx/dy,f=n/(dx*dy),x=(l+dx/2)/w,y=(t+dy/2)/h;
+   if(dx<5||dy<2||dx>w/3)continue;
+   let key=0,score=0;
+   if(a>=.75&&a<=1.33&&f>=.43&&f<=.92&&2*orange>=n&&dx<=w/7){
+    score=Math.sqrt(dx)/(1+3*Math.abs(1-a)+4*Math.abs(f-.75));
+    if(track&&last)score/=1+6*Math.hypot(last.x-x,last.y-y);
+   }else if(a>=2.4&&a<=24&&dx>=10&&f>=.18&&y<.75){
+    key=x<.5?1:2;score=dx*f;
+   }
+   if(score>scores[key]){scores[key]=score;result[key]={x,y,l,t,dx,dy}}
+  }
+  if(result[0]){last=result[0];miss=0}else if(++miss>=3)last=null;
+  return result;
+ };
+}
+</script>
+<script>
+'use strict';
+const get = id => document.getElementById(id);
+const video = get('video'), full = get('full'), crop = get('crop');
+const fullContext = full.getContext('2d', {alpha: false});
+const cropContext = crop.getContext('2d', {alpha: false});
+const sample = document.createElement('canvas');
+const sampleContext = sample.getContext('2d', {willReadFrequently: true});
+const demo = document.createElement('canvas');
+demo.width = 1280;
+demo.height = 720;
+const demoContext = demo.getContext('2d', {alpha: false});
+const label = {all: '전체 코트', left: '왼쪽 반코트', right: '오른쪽 반코트'};
+const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
+const even = value => Math.max(2, 2 * Math.floor(value / 2));
+const status = message => { get('status').textContent = message; };
+let source = null, cameraStream = null, demoStart, inputWidth = 0, inputHeight = 0;
+let startingCamera = false, mediaGeneration = 0, frameRequest = null;
+let detector, ball = null, lastSample = -Infinity, lastSampleFrame = -1, lastPaint = -Infinity;
+let choice = 'auto', direction = 'all', candidate = null, votes = 0, lastSeen = -Infinity, lastSwitch = -Infinity;
+let region = null, transition = null;
+let session = null, startingRecording = false, downloadUrl = null;
+
+function setupInput(input, width, height) {
+    source = input;
+    inputWidth = width;
+    inputHeight = height;
+    const displayScale = Math.min(1, 960 / Math.max(width, height));
+    full.width = Math.max(1, Math.round(width * displayScale));
+    full.height = Math.max(1, Math.round(height * displayScale));
+    const sampleScale = Math.min(1, 640 / Math.max(width, height));
+    sample.width = Math.max(1, Math.round(width * sampleScale));
+    sample.height = Math.max(1, Math.round(height * sampleScale));
+    detector = createDetector(sample.width, sample.height);
+    ball = null;
+    lastSample = lastSeen = lastSampleFrame = lastPaint = -Infinity;
+    candidate = null;
+    votes = 0;
+    direction = choice === 'auto' ? 'all' : choice;
+    lastSwitch = -Infinity;
+    setupOutput();
+    updateControls();
+    if (frameRequest === null) frameRequest = requestAnimationFrame(tick);
+}
+
+function splitPoint() {
+    return Number(get('split').value) / 100;
+}
+
+function targetRegion(side) {
+    if (side === 'all') return {x: 0, y: 0, width: inputWidth, height: inputHeight};
+    const split = splitPoint();
+    // Both halves use the same zoom. A small overlap keeps the center line in view.
+    const width = (Math.max(split, 1 - split) + .05) * inputWidth;
+    const wide = get('format').value === 'wide';
+    const height = wide ? Math.min(inputHeight, width * 9 / 16) : inputHeight;
+    return {
+        x: side === 'left' ? 0 : inputWidth - width,
+        y: (inputHeight - height) * Number(get('vertical').value) / 100,
+        width, height
+    };
+}
+
+function setupOutput() {
+    const half = targetRegion('left');
+    const wide = get('format').value === 'wide';
+    const outputWidth = half.width;
+    const outputHeight = wide ? outputWidth * 9 / 16 : half.height;
+    const scale = Math.min(1, 1920 / outputWidth, 1440 / outputHeight);
+    crop.width = even(outputWidth * scale);
+    crop.height = even(outputHeight * scale);
+    region = targetRegion(direction);
+    transition = null;
+}
+
+function changeDirection(side, now) {
+    if (direction === side) return;
+    direction = side;
+    lastSwitch = now;
+    transition = {start: now, from: region};
+    get('view').textContent = label[side];
+}
+
+function followBall(now, position) {
+    if (choice !== 'auto') return;
+    const split = splitPoint();
+    const side = position === null ? null : position < split - .055 ? 'left' : position > split + .055 ? 'right' : null;
+    if (side !== candidate || now - lastSeen > 250) votes = 0;
+    lastSeen = now;
+    candidate = side;
+    if (!side || side === direction) {
+        votes = 0;
+        return;
+    }
+    if (++votes >= 4 && now - lastSwitch >= 850) {
+        changeDirection(side, now);
+        votes = 0;
+    }
+}
+
+function updateControls() {
+    const busy = startingCamera || startingRecording;
+    get('camera').textContent = source === 'camera' ? '카메라 닫기' : '카메라 열기';
+    get('camera').disabled = busy || !!session;
+    get('demo').disabled = busy || !!session;
+    get('demo').setAttribute('aria-pressed', String(source === 'demo'));
+    get('demo').textContent = source === 'demo' ? '모의 경기 종료' : '모의 경기';
+    get('record').disabled = busy || !source || !!session?.stopping;
+    get('record').textContent = session?.stopping ? '저장 중…' : session ? '■ 녹화 종료' : '● 녹화';
+    get('mic').disabled = busy || !!session || source !== 'camera';
+    get('format').disabled = busy || !!session;
+    get('vertical').disabled = get('format').value !== 'wide';
+    get('view').textContent = source ? label[direction] : '대기';
+    get('placeholder').hidden = !!source;
+    full.hidden = crop.hidden = !source;
+    for (const key of ['auto', 'left', 'all', 'right']) get(key).setAttribute('aria-pressed', String(key === choice));
+}
+
+for (const key of ['auto', 'left', 'all', 'right']) {
+    get(key).onclick = () => {
+        choice = key;
+        votes = 0;
+        candidate = null;
+        if (source && key !== 'auto') changeDirection(key, performance.now());
+        updateControls();
+    };
+}
+for (const id of ['split', 'vertical']) {
+    get(id).oninput = () => {
+        get(id + 'Value').textContent = get(id).value + '%';
+        candidate = null;
+        votes = 0;
+    };
+}
+get('format').onchange = () => {
+    if (source) setupOutput();
+    updateControls();
+};
+
+function drawDemo(now) {
+    const context = demoContext;
+    context.fillStyle = '#b7a379';
+    context.fillRect(0, 0, 1280, 720);
+    context.fillStyle = '#9f927e';
+    for (let y = 30; y < 720; y += 40) context.fillRect(0, y, 1280, 1);
+    context.strokeStyle = '#f5ecdb';
+    context.lineWidth = 5;
+    context.strokeRect(42, 90, 1196, 540);
+    context.strokeRect(42, 249, 170, 222);
+    context.strokeRect(1068, 249, 170, 222);
+    context.beginPath();
+    context.moveTo(640, 90);
+    context.lineTo(640, 630);
+    context.stroke();
+    context.beginPath();
+    context.arc(640, 360, 79, 0, Math.PI * 2);
+    context.stroke();
+    const elapsed = (now - demoStart) / 1000;
+    const x = 640 - 430 * Math.cos(elapsed * Math.PI / 4);
+    const y = 360 + 84 * Math.sin(elapsed * 2.4);
+    for (let i = 0; i < 6; i++) {
+        context.fillStyle = i % 2 ? '#32395d' : '#f3efde';
+        context.fillRect(clamp(x + (i - 2.5) * 118, 55, 1195), 225 + (i % 3) * 130 + 12 * Math.sin(elapsed + i), 23, 34);
+    }
+    context.fillStyle = '#ff8021';
+    context.beginPath();
+    context.arc(x, y, 14, 0, Math.PI * 2);
+    context.fill();
+}
+
+function drawCrop(image, now) {
+    const target = targetRegion(direction);
+    region = target;
+    if (transition) {
+        const progress = clamp((now - transition.start) / 370, 0, 1);
+        const eased = progress * progress * (3 - 2 * progress);
+        for (const key of Object.keys(target)) region[key] = transition.from[key] + (target[key] - transition.from[key]) * eased;
+        if (progress === 1) transition = null;
+    }
+    const scale = Math.min(crop.width / region.width, crop.height / region.height);
+    const width = region.width * scale, height = region.height * scale;
+    cropContext.fillStyle = '#101415';
+    cropContext.fillRect(0, 0, crop.width, crop.height);
+    cropContext.drawImage(image, region.x, region.y, region.width, region.height,
+        (crop.width - width) / 2, (crop.height - height) / 2, width, height);
+}
+
+function drawFull(image) {
+    fullContext.drawImage(image, 0, 0, full.width, full.height);
+    const scaleX = full.width / inputWidth, scaleY = full.height / inputHeight;
+    const center = splitPoint() * full.width;
+    fullContext.lineWidth = 2;
+    fullContext.strokeStyle = '#b9ef85';
+    fullContext.setLineDash([7, 6]);
+    fullContext.beginPath();
+    fullContext.moveTo(center, 0);
+    fullContext.lineTo(center, full.height);
+    fullContext.stroke();
+    fullContext.setLineDash([]);
+    fullContext.strokeRect(region.x * scaleX + 1, region.y * scaleY + 1,
+        region.width * scaleX - 2, region.height * scaleY - 2);
+    if (ball) {
+        const x = ball.x * full.width, y = ball.y * full.height;
+        fullContext.strokeStyle = '#ffdb61';
+        fullContext.beginPath();
+        fullContext.arc(x, y, 9, 0, Math.PI * 2);
+        fullContext.stroke();
+    }
+}
+
+function tick(now) {
+    frameRequest = null;
+    if (!source) return;
+    frameRequest = requestAnimationFrame(tick);
+    if (now - lastPaint < 31) return;
+    const camera = source === 'camera';
+    if (camera && (video.readyState < 2 || !video.videoWidth || !video.videoHeight)) return;
+    if (camera && (video.videoWidth !== inputWidth || video.videoHeight !== inputHeight)) {
+        // The region is defined in source pixels. Keep the output dimensions stable while recording.
+        stopRecording('카메라 해상도가 바뀌어 녹화를 종료했습니다. ');
+        setupInput('camera', video.videoWidth, video.videoHeight);
+        return;
+    }
+    lastPaint = now;
+    if (!camera) drawDemo(now);
+    const image = camera ? video : demo;
+    if (now - lastSample >= 95 && (!camera || video.currentTime !== lastSampleFrame)) {
+        lastSample = now;
+        lastSampleFrame = video.currentTime;
+        sampleContext.drawImage(image, 0, 0, sample.width, sample.height);
+        [ball] = detector(sampleContext.getImageData(0, 0, sample.width, sample.height).data);
+        get('ball').textContent = ball ? '공 위치 ' + Math.round(ball.x * 100) + '%' : '공 위치 —';
+        followBall(now, ball?.x ?? null);
+    }
+    drawCrop(image, now);
+    drawFull(image);
+}
+
+function closeSource() {
+    mediaGeneration++;
+    cameraStream?.getTracks().forEach(track => track.stop());
+    cameraStream = null;
+    video.pause();
+    video.srcObject = null;
+    source = null;
+    if (frameRequest !== null) cancelAnimationFrame(frameRequest);
+    frameRequest = null;
+    get('ball').textContent = '공 위치 —';
+    updateControls();
+}
+
+get('camera').onclick = async () => {
+    if (source === 'camera') {
+        closeSource();
+        status('카메라를 닫았습니다.');
+        return;
+    }
+    if (!navigator.mediaDevices?.getUserMedia) {
+        status('카메라를 사용하려면 HTTPS에서 페이지를 여세요.');
+        return;
+    }
+    closeSource();
+    const generation = mediaGeneration;
+    startingCamera = true;
+    updateControls();
+    status('카메라 권한을 기다리는 중입니다.');
+    try {
+        const capture = await navigator.mediaDevices.getUserMedia({
+            video: {facingMode: {ideal: 'environment'}, width: {ideal: 3840}, height: {ideal: 2160}, frameRate: {ideal: 30}}, audio: false
+        });
+        if (mediaGeneration !== generation) {
+            capture.getTracks().forEach(track => track.stop());
+            return;
+        }
+        cameraStream = capture;
+        video.srcObject = capture;
+        await video.play();
+        if (mediaGeneration !== generation) return;
+        setupInput('camera', video.videoWidth, video.videoHeight);
+        capture.getVideoTracks()[0].addEventListener('ended', () => {
+            if (cameraStream !== capture) return;
+            stopRecording('카메라 연결이 끊겼습니다. ');
+            closeSource();
+            if (!session) status('카메라 연결이 끊겼습니다.');
+        }, {once: true});
+        status('카메라 연결됨 · ' + inputWidth + ' × ' + inputHeight);
+    } catch (error) {
+        if (mediaGeneration !== generation) return;
+        closeSource();
+        status(error.name === 'NotAllowedError' ? '브라우저에서 카메라 권한을 허용해 주세요.' : '카메라를 열 수 없습니다.');
+    } finally {
+        startingCamera = false;
+        updateControls();
+    }
+};
+
+get('demo').onclick = () => {
+    if (source === 'demo') {
+        closeSource();
+        status('모의 경기를 종료했습니다.');
+        return;
+    }
+    closeSource();
+    demoStart = performance.now();
+    setupInput('demo', demo.width, demo.height);
+    status('모의 경기 영상으로 자동 전환과 녹화를 시험할 수 있습니다.');
+};
+
+function stopRecording(reason = '') {
+    if (!session || session.stopping) return;
+    session.stopping = true;
+    session.reason = reason;
+    if (session.recorder.state !== 'inactive') session.recorder.stop();
+    updateControls();
+}
+
+function saveRecording(recording) {
+    const mimeType = recording.chunks[0]?.type || recording.recorder.mimeType;
+    const file = new Blob(recording.chunks, {type: mimeType});
+    if (!file.size) return false;
+    if (downloadUrl) URL.revokeObjectURL(downloadUrl);
+    const extension = mimeType.includes('mp4') ? 'mp4' : mimeType.includes('webm') ? 'webm' : 'video';
+    downloadUrl = URL.createObjectURL(file);
+    const link = get('download');
+    link.href = downloadUrl;
+    link.download = 'CourtCam-Zoom-' + recording.started.toISOString().slice(0, 19).replace(/:/g, '-') + '.' + extension;
+    link.textContent = extension.toUpperCase() + ' 다운로드';
+    link.hidden = false;
+    return true;
+}
+
+function createRecorder(stream) {
+    const formats = ['video/mp4', 'video/webm'].filter(type => MediaRecorder.isTypeSupported(type));
+    for (const mimeType of [...formats, '']) {
+        try {
+            const recorder = new MediaRecorder(stream, mimeType ? {mimeType} : undefined);
+            recorder.start(1000);
+            return recorder;
+        } catch {
+            // Some devices advertise a container but cannot encode the current canvas and audio tracks.
+        }
+    }
+    throw new Error('이 브라우저에서 녹화할 수 없습니다.');
+}
+
+get('record').onclick = async () => {
+    if (session) {
+        stopRecording();
+        return;
+    }
+    if (!window.MediaRecorder || !crop.captureStream) {
+        status('이 브라우저에서 녹화할 수 없습니다. Chrome 또는 Edge에서 열어 주세요.');
+        return;
+    }
+    startingRecording = true;
+    updateControls();
+    const generation = mediaGeneration;
+    let micStream, canvasStream, silent = false;
+    const release = () => {
+        canvasStream?.getTracks().forEach(track => track.stop());
+        micStream?.getTracks().forEach(track => track.stop());
+    };
+    try {
+        if (source === 'camera' && get('mic').checked) {
+            status('마이크 권한을 기다리는 중입니다.');
+            try {
+                micStream = await navigator.mediaDevices.getUserMedia({audio: true});
+            } catch {
+                silent = true;
+            }
+        }
+        if (mediaGeneration !== generation || document.hidden) {
+            release();
+            status('촬영 화면으로 돌아온 뒤 녹화를 시작하세요.');
+            return;
+        }
+        canvasStream = crop.captureStream(30);
+        const input = new MediaStream([...canvasStream.getVideoTracks(), ...(micStream?.getAudioTracks() ?? [])]);
+        const recorder = createRecorder(input);
+        const recording = {recorder, chunks: [], started: new Date(), reason: '', stopping: false};
+        session = recording;
+        recorder.ondataavailable = event => { if (event.data.size) recording.chunks.push(event.data); };
+        recorder.onerror = () => stopRecording('녹화 중 오류가 발생했습니다. ');
+        recorder.onstop = () => {
+            release();
+            session = null;
+            const saved = saveRecording(recording);
+            status(recording.reason + (saved ? '다운로드 버튼으로 녹화 파일을 저장하세요.' : '저장할 녹화 영상이 없습니다.'));
+            updateControls();
+        };
+        status(silent ? '마이크를 사용할 수 없어 소리 없이 녹화합니다.' : '디지털 줌 화면을 녹화 중입니다.');
+    } catch {
+        release();
+        status('녹화를 시작할 수 없습니다.');
+    } finally {
+        startingRecording = false;
+        updateControls();
+    }
+};
+
+document.addEventListener('visibilitychange', () => {
+    if (document.hidden) stopRecording('촬영 화면을 벗어나 녹화를 종료했습니다. ');
+});
+window.addEventListener('pagehide', () => {
+    stopRecording();
+    closeSource();
+});
+updateControls();
+</script>
+</body>
+</html>
