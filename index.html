@@ -22,7 +22,7 @@ header{justify-content:space-between;margin-bottom:16px}
 .stage canvas{width:100%;height:100%;object-fit:contain;position:absolute;inset:0}
 .stage p{text-align:center;padding:12px;color:var(--muted)}
 .controls{margin-top:12px}
-.settings{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;margin-top:13px}
+.settings{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px;margin-top:13px}
 .range{display:grid;grid-template-columns:1fr auto;gap:4px 8px;align-items:center}
 .range input{grid-column:1/-1;width:100%;margin:0;accent-color:var(--green)}
 label,small,output{color:var(--muted);font-size:.88rem}
@@ -37,6 +37,7 @@ button:focus-visible,select:focus-visible,input:focus-visible,a:focus-visible{ou
 .status{color:#dce7df;min-height:1.4em}
 .warn{margin:10px 0 0;font-size:.88rem;font-weight:650;color:#ffd27a}
 select{display:block;margin-top:5px;width:100%}
+@media(min-width:751px) and (max-width:1000px){.settings{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:750px){.layout{grid-template-columns:1fr}.settings{grid-template-columns:1fr}.stage{height:clamp(140px,46vw,260px)}}
 @media (pointer:coarse) and (max-width:950px), (pointer:coarse) and (max-height:500px){
     main{
@@ -71,7 +72,8 @@ select{display:block;margin-top:5px;width:100%}
     .framing{display:grid;grid-template-columns:repeat(3,minmax(0,1fr))}
     button,select,.download{min-height:36px;padding:4px 6px;font-size:.74rem;line-height:1.2}
     label,small,output{font-size:.71rem}
-    .settings{grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;margin-top:6px;align-items:end}
+    /* The lens column is wider: device names are long, the other values are short. */
+    .settings{grid-template-columns:minmax(0,.85fr) minmax(0,.85fr) minmax(0,1fr) minmax(0,1.3fr);gap:6px;margin-top:6px;align-items:end}
     .range{gap:2px 4px}
     .range input{min-height:26px}
     select{margin-top:2px}
@@ -81,7 +83,7 @@ select{display:block;margin-top:5px;width:100%}
     .record-actions label{display:flex;align-items:center;gap:2px;min-height:36px;white-space:nowrap}
 }
 @media (pointer:coarse) and (max-height:500px) and (orientation:landscape){
-    main{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,43%);grid-template-rows:auto minmax(0,1fr)}
+    main{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,47%);grid-template-rows:auto minmax(0,1fr)}
     header{grid-column:1/-1}
     .layout{grid-template-columns:repeat(2,minmax(0,1fr));grid-template-rows:minmax(0,1fr)}
     .panel.controls{align-self:start}
@@ -140,6 +142,11 @@ select{display:block;margin-top:5px;width:100%}
         <select id="format">
           <option value="full">반코트 세로 전체</option>
           <option value="wide" selected>가로 16:9</option>
+        </select>
+      </label>
+      <label>카메라 렌즈
+        <select id="lens">
+          <option value="">기본 후면 카메라</option>
         </select>
       </label>
     </div>
@@ -471,6 +478,62 @@ let nextTestSwitch = null;
 // Long recordings are split so each part is finalized (and can be saved) without waiting for the whole game.
 const segmentLength = 10 * 60 * 1000;
 let session = null, startingRecording = false, savedFiles = [], wakeLock = null;
+// Lens choice: '' means the browser's default back camera (facingMode environment).
+const lensKey = 'courtcam.lens';
+let cameras = [], savedLens = loadLens(), lensValue = savedLens?.id ?? '', cameraLens = '';
+// pendingStream: opened but not shown yet. autoLensFailed: an automatic lens switch that failed this visit.
+let pendingStream = null, autoLensFailed = '';
+
+// Pure helpers for lens selection. Labels are only filled in after camera permission.
+const isUltraWide = name => /ultra[\s-]*wide|초광각|울트라[\s-]*와이드/i.test(name || '');
+// Whole words only, so names like "camera2 0, facing back" match but unrelated words do not.
+const isFrontCamera = name => /\b(?:front|user|facetime)\b|전면|셀피/i.test(name || '');
+const isBackCamera = name => /\b(?:back|rear|environment)\b|후면|후방/i.test(name || '');
+
+function sortCameras(devices) {
+    const rank = camera => isBackCamera(camera.label) ? 0 : isFrontCamera(camera.label) ? 2 : 1;
+    return devices.filter(device => device.kind === 'videoinput')
+        .map((camera, index) => ({camera, index}))
+        .sort((a, b) => rank(a.camera) - rank(b.camera) || a.index - b.index)
+        .map(item => item.camera);
+}
+
+function lensName(camera, index) {
+    if (!camera.label) return '카메라 ' + (index + 1);
+    return isUltraWide(camera.label) && !/초광각/.test(camera.label) ? camera.label + ' (초광각)' : camera.label;
+}
+
+// Returns the deviceId to open: the saved choice (by id, then label), else a back ultra-wide lens, else ''.
+function chooseLens(list, saved) {
+    if (saved && !saved.id) return '';
+    if (saved) {
+        const match = list.find(camera => camera.deviceId && camera.deviceId === saved.id) ||
+            (saved.label ? list.find(camera => camera.deviceId && camera.label === saved.label) : null);
+        if (match) return match.deviceId;
+        // Without labels the saved id cannot be checked yet, so try it as is.
+        if (!list.some(camera => camera.label)) return saved.id;
+    }
+    const wide = list.find(camera => camera.deviceId && isUltraWide(camera.label) && !isFrontCamera(camera.label));
+    return wide ? wide.deviceId : '';
+}
+
+function loadLens() {
+    try {
+        const value = JSON.parse(localStorage.getItem(lensKey));
+        return value && typeof value.id === 'string' ? {id: value.id, label: String(value.label || '')} : null;
+    } catch {
+        return null;
+    }
+}
+
+function saveLens(id, name) {
+    savedLens = {id, label: name};
+    try {
+        localStorage.setItem(lensKey, JSON.stringify(savedLens));
+    } catch {
+        // Private browsing may block storage. The choice still applies until the page closes.
+    }
+}
 
 function setupInput(input, width, height) {
     source = input;
@@ -560,6 +623,7 @@ function updateControls() {
     get('record').textContent = session?.stopping ? '저장 중…' : session ? '■ 녹화 종료' : '● 녹화';
     get('mic').disabled = busy || !!session || source !== 'camera';
     get('format').disabled = busy || !!session;
+    get('lens').disabled = busy || !!session;
     get('vertical').disabled = get('format').value !== 'wide';
     get('view').textContent = source ? label[direction] : '대기';
     get('portrait').hidden = !(source === 'camera' && inputHeight > inputWidth);
@@ -767,6 +831,8 @@ function allowSleep() {
 
 function closeSource() {
     mediaGeneration++;
+    if (pendingStream && pendingStream !== cameraStream) pendingStream.getTracks().forEach(track => track.stop());
+    pendingStream = null;
     if (!session) allowSleep();
     cameraStream?.getTracks().forEach(track => track.stop());
     cameraStream = null;
@@ -790,44 +856,178 @@ get('camera').onclick = async () => {
         status('카메라를 사용하려면 HTTPS에서 페이지를 여세요.');
         return;
     }
+    const {lens, auto} = nextLens();
+    openCamera(lens, auto);
+};
+
+// The lens the camera button opens next. auto: an automatic ultra-wide pick, not the user's saved choice.
+// An automatic pick that already failed on this visit is not retried. A saved choice is still tried.
+function nextLens() {
+    const lens = chooseLens(cameras, savedLens);
+    const pick = cameras.find(camera => camera.deviceId === lens);
+    // Before permission the list is empty, and chooseLens() returns the saved id as is.
+    const saved = !!(savedLens?.id && (lens === savedLens.id || (savedLens.label && pick?.label === savedLens.label)));
+    if (!saved && lens === autoLensFailed) return {lens: '', auto: false};
+    return {lens, auto: !!lens && !saved};
+}
+
+function cameraConstraints(deviceId) {
+    // Prefer 1080p so frame processing and H.264 encoding can keep up during recording.
+    return {
+        video: {...(deviceId ? {deviceId: {exact: deviceId}} : {facingMode: {ideal: 'environment'}}),
+            width: {ideal: 1920}, height: {ideal: 1080}, frameRate: {ideal: 30, max: 30}},
+        audio: false
+    };
+}
+
+// auto: deviceId is an automatic ultra-wide pick, not the user's saved choice.
+async function openCamera(deviceId, auto = false) {
     closeSource();
     const generation = mediaGeneration;
     startingCamera = true;
     updateControls();
     status('카메라 권한을 기다리는 중입니다.');
-    try {
-        // Prefer 1080p so frame processing and H.264 encoding can keep up during recording.
-        const capture = await navigator.mediaDevices.getUserMedia({
-            video: {facingMode: {ideal: 'environment'}, width: {ideal: 1920}, height: {ideal: 1080},
-                frameRate: {ideal: 30, max: 30}}, audio: false
-        });
-        if (mediaGeneration !== generation) {
-            capture.getTracks().forEach(track => track.stop());
-            return;
+    let fellBack = false, switchFailed = false, capture = null;
+    const stale = () => mediaGeneration !== generation;
+    const hold = stream => {
+        capture = stream;
+        if (!stale()) pendingStream = stream;
+        return stream;
+    };
+    // A stream that was never shown is not cameraStream. closeSource() stops pendingStream,
+    // and this covers the stale paths that return before that happens.
+    const release = () => { if (capture && capture !== cameraStream) capture.getTracks().forEach(track => track.stop()); };
+    // Opens the lens, or the default back camera when that lens is gone or busy.
+    async function openLensStream(id) {
+        try {
+            return await navigator.mediaDevices.getUserMedia(cameraConstraints(id));
+        } catch (error) {
+            if (!id || error.name === 'NotAllowedError' || stale()) throw error;
+            fellBack = true;
+            return navigator.mediaDevices.getUserMedia(cameraConstraints(''));
         }
+    }
+    try {
+        hold(await openLensStream(deviceId));
+        if (stale()) return release();
+        if (fellBack && auto) {
+            // An automatic pick failed on the first request. Remember it and report it like a failed switch.
+            autoLensFailed = deviceId;
+            fellBack = false;
+            switchFailed = true;
+        }
+        // Labels become available after permission, so the list can be filled now.
+        await refreshLenses();
+        if (stale()) return release();
+        let openedId = capture.getVideoTracks()[0].getSettings?.().deviceId || '';
+        const wanted = chooseLens(cameras, savedLens);
+        const wantedCamera = cameras.find(camera => camera.deviceId === wanted);
+        // The saved lens came back under a new id. Otherwise the wanted lens is an automatic ultra-wide pick,
+        // which must not hide a failed manual choice or repeat a switch that already failed.
+        const restoring = !!(savedLens?.id && savedLens.label && wantedCamera?.label === savedLens.label);
+        if (wanted && wanted !== openedId && wanted !== deviceId &&
+            (restoring || (!fellBack && wanted !== autoLensFailed))) {
+            // Switch before the stream is shown. Phones usually cannot open two cameras at once.
+            capture.getTracks().forEach(track => track.stop());
+            capture = pendingStream = null;
+            status(restoring ? '선택한 렌즈로 바꾸는 중입니다.' : '초광각 렌즈로 바꾸는 중입니다.');
+            fellBack = false;
+            try {
+                hold(await navigator.mediaDevices.getUserMedia(cameraConstraints(wanted)));
+                deviceId = wanted;
+            } catch (error) {
+                // Even a refused switch keeps the camera that was already working.
+                if (stale()) throw error;
+                switchFailed = true;
+                if (!restoring) autoLensFailed = wanted;
+                // Reopen the lens that was actually running, not just the same constraints.
+                hold(await openLensStream(openedId));
+                fellBack = false;
+            }
+            if (stale()) return release();
+            openedId = capture.getVideoTracks()[0].getSettings?.().deviceId || '';
+        }
+        if (fellBack && restoring && wanted === openedId) fellBack = false;
+        const opened = cameras.find(camera => camera.deviceId && camera.deviceId === openedId);
+        // Keep the saved choice current (new id, or a label that was empty when it was picked).
+        if (savedLens?.id && opened?.label && !fellBack && !switchFailed && (savedLens.id === openedId ||
+            (savedLens.label && opened.label === savedLens.label)) &&
+            (savedLens.id !== openedId || savedLens.label !== opened.label)) {
+            saveLens(openedId, opened.label);
+        }
+        const track = capture.getVideoTracks()[0];
+        if (track.readyState === 'ended') throw new Error('Camera track ended');
         cameraStream = capture;
-        video.srcObject = capture;
-        await video.play();
-        if (mediaGeneration !== generation) return;
-        setupInput('camera', video.videoWidth, video.videoHeight);
-        capture.getVideoTracks()[0].addEventListener('ended', () => {
+        pendingStream = null;
+        // Listen before play() so a disconnect while it starts is not missed.
+        track.addEventListener('ended', () => {
             if (cameraStream !== capture) return;
             stopRecording('카메라 연결이 끊겼습니다. ');
             closeSource();
             if (!session) status('카메라 연결이 끊겼습니다.');
         }, {once: true});
+        video.srcObject = capture;
+        await video.play();
+        if (stale()) return;
+        if (track.readyState === 'ended') throw new Error('Camera track ended');
+        setupInput('camera', video.videoWidth, video.videoHeight);
         keepAwake();
-        status('카메라 연결됨 · ' + inputWidth + ' × ' + inputHeight +
+        cameraLens = opened ? lensName(opened, cameras.indexOf(opened)) : track.label || '기본 후면 카메라';
+        // A failed manual choice stays selected (the status explains the fallback), so picking another fires change.
+        lensValue = fellBack ? deviceId : switchFailed ? '' : openedId && wanted === openedId ? openedId : deviceId;
+        renderLenses();
+        status((fellBack ? '선택한 렌즈를 열 수 없어 기본 후면 카메라로 열었습니다. ' :
+            switchFailed ? (isUltraWide(wantedCamera?.label) ? '초광각 렌즈' : '선택한 렌즈') + '를 열 수 없어 이 카메라를 사용합니다. ' : '') +
+            '카메라 연결됨 · ' + cameraLens + ' · ' + inputWidth + ' × ' + inputHeight +
             (navigator.wakeLock ? '' : ' · 화면이 꺼지면 녹화가 멈추니 자동 잠금을 꺼 주세요.'));
     } catch (error) {
-        if (mediaGeneration !== generation) return;
+        if (stale()) return release();
         closeSource();
         status(error.name === 'NotAllowedError' ? '브라우저에서 카메라 권한을 허용해 주세요.' : '카메라를 열 수 없습니다.');
     } finally {
         startingCamera = false;
         updateControls();
     }
+}
+
+async function refreshLenses() {
+    if (!navigator.mediaDevices?.enumerateDevices) return;
+    try {
+        cameras = sortCameras(await navigator.mediaDevices.enumerateDevices());
+    } catch {
+        return;
+    }
+    renderLenses();
+}
+
+function renderLenses() {
+    const select = get('lens');
+    const options = [new Option('기본 후면 카메라', '')];
+    cameras.forEach((camera, index) => {
+        if (camera.deviceId) options.push(new Option(lensName(camera, index), camera.deviceId));
+    });
+    const value = source === 'camera' ? lensValue : nextLens().lens;
+    if (value && value === savedLens?.id && !options.some(option => option.value === value)) {
+        // Show the saved lens even when it is missing, so choosing the default is a real change.
+        const known = cameras.some(camera => camera.label);
+        options.push(new Option((savedLens.label || '저장한 렌즈') + (known ? ' (연결 안 됨)' : ''), value));
+    }
+    select.replaceChildren(...options);
+    select.value = options.some(option => option.value === value) ? value : '';
+}
+
+get('lens').onchange = () => {
+    const id = get('lens').value;
+    saveLens(id, cameras.find(camera => camera.deviceId === id)?.label ?? '');
+    lensValue = id;
+    if (source === 'camera' && !session && !startingCamera) {
+        openCamera(id);
+        return;
+    }
+    status('렌즈를 선택했습니다. 카메라를 열면 이 렌즈를 사용합니다.');
 };
+navigator.mediaDevices?.addEventListener?.('devicechange', refreshLenses);
+refreshLenses();
 
 get('demo').onclick = () => {
     if (source === 'demo') {
