@@ -33,6 +33,8 @@ button:disabled{opacity:.45;cursor:default}
 button[aria-pressed=true]{background:var(--green);border-color:var(--green);color:#192415}
 button:focus-visible,select:focus-visible,input:focus-visible,a:focus-visible{outline:2px solid var(--green);outline-offset:3px}
 .record{background:#963b43;border-color:#aa5960}
+/* Points at the button that opens the iOS share sheet when it could not open by itself. */
+#share.attention{background:#ffd27a;border-color:#ffd27a;color:#2a2210;box-shadow:0 0 0 3px #ffd27a66}
 .help,.status{font-size:.88rem;color:var(--muted);line-height:1.45;margin:10px 0 0}
 .status{color:#dce7df;min-height:1.4em}
 .warn{margin:10px 0 0;font-size:.88rem;font-weight:650;color:#ffd27a}
@@ -95,10 +97,12 @@ select{display:block;margin-top:5px;width:100%}
     .kakao small{flex:1 1 140px;font-size:.62rem}
 }
 @media (pointer:coarse) and (max-height:500px) and (orientation:landscape){
-    main{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,47%);grid-template-rows:auto minmax(0,1fr)}
+    main{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,52%);grid-template-rows:auto minmax(0,1fr)}
     header{grid-column:1/-1}
     .layout{grid-template-columns:repeat(2,minmax(0,1fr));grid-template-rows:minmax(0,1fr)}
     .panel.controls{align-self:start}
+    /* One row of framing buttons leaves room for the saved-file buttons in the side column. */
+    .framing{grid-template-columns:repeat(4,minmax(0,1fr))}
     .settings{gap:4px}
     button,select,.download,.record-actions label{min-height:32px}
     .kakao{flex-wrap:nowrap}
@@ -108,6 +112,7 @@ select{display:block;margin-top:5px;width:100%}
 @media (pointer:coarse) and (max-width:640px) and (orientation:landscape){
     main{grid-template-columns:minmax(0,1fr) minmax(0,58%)}
     .layout{grid-template-columns:1fr;grid-template-rows:repeat(2,minmax(0,1fr))}
+    .framing{grid-template-columns:repeat(2,minmax(0,1fr))}
 }
 @media (pointer:coarse) and (max-height:540px) and (orientation:portrait){
     .layout{grid-template-columns:repeat(2,minmax(0,1fr));grid-template-rows:minmax(0,1fr)}
@@ -177,6 +182,7 @@ select{display:block;margin-top:5px;width:100%}
     <div class="row controls record-actions">
       <button id="record" class="record" disabled>● 녹화</button>
       <label><input id="mic" type="checkbox" checked disabled> 마이크</label>
+      <label id="autoSaveLabel" hidden><input id="autoSave" type="checkbox" disabled> <span>종료 시 자동 저장</span></label>
       <span id="files" class="row"></span>
       <button id="share" hidden>영상 공유</button>
       <button id="saveFolder" hidden>갤러리 폴더에 저장</button>
@@ -525,6 +531,9 @@ const inKakao = /KAKAOTALK/i.test(navigator.userAgent);
 // savedFolder: where the current files were last saved; copyNext: next part to copy with a file picker.
 // copyLeft: parts of an unfinished round of copies into savedFolder, so a retry continues it.
 let savingFolder = false, saveEpoch = 0, savedFolder = null, copyNext = 0, copyLeft = null;
+// Auto-save on stop: Android writes into a folder picked once (autoFolder), iOS opens the share sheet.
+const autoSaveKey = 'courtcam.autoSave';
+let autoFolder = null, autoFolderLoaded = false, pickingAutoFolder = false, autoSaving = false, sharing = false;
 
 // Pure helpers for lens selection. Labels are only filled in after camera permission.
 const isUltraWide = name => /ultra[\s-]*wide|초광각|울트라[\s-]*와이드/i.test(name || '');
@@ -666,9 +675,11 @@ function updateControls() {
     get('demo').disabled = busy || !!session;
     get('demo').setAttribute('aria-pressed', String(source === 'demo'));
     get('demo').textContent = source === 'demo' ? '모의 경기 종료' : '모의 경기';
-    get('record').disabled = busy || !source || !!session?.stopping;
+    // A new recording would replace the files an auto-save is still writing, so it waits the few seconds.
+    get('record').disabled = busy || !source || !!session?.stopping || (autoSaving && !session);
     get('record').textContent = session?.stopping ? '저장 중…' : session ? '■ 녹화 종료' : '● 녹화';
     get('mic').disabled = busy || !!session || source !== 'camera';
+    get('autoSave').disabled = busy || !!session || pickingAutoFolder;
     get('format').disabled = busy || !!session;
     get('lens').disabled = busy || !!session;
     updateSaveFolder();
@@ -1113,6 +1124,7 @@ function clearSavedFiles() {
     copyLeft = null;
     get('files').replaceChildren();
     get('share').hidden = true;
+    get('share').classList.remove('attention');
     get('saveFolder').hidden = true;
     get('saveHint').hidden = true;
 }
@@ -1125,7 +1137,7 @@ function canSaveToFolder() {
 function updateSaveFolder() {
     const button = get('saveFolder');
     // Parts keep coming while recording; saving then would race with the next part.
-    button.disabled = savingFolder || !!session;
+    button.disabled = savingFolder || !!session || startingRecording;
     let name = '갤러리 폴더에 저장';
     if (savedFiles.length && savedFiles.every(saved => saved.stored)) {
         name += ' (저장됨)';
@@ -1213,11 +1225,11 @@ function finalizeRecording(recording) {
     // Only after recording: opening another browser mid-recording would end it.
     if (inKakao && recording.saved) get('kakao').hidden = false;
     if (source !== 'camera') allowSleep();
-    const result = !recording.saved ? '저장할 녹화 영상이 없습니다.' :
-        recording.format + ' 파일 ' + recording.saved + '개가 준비됐습니다.' +
-        (recording.kakao ? '' : ' 이 브라우저의 녹화 형식은 카카오톡에서 지원되지 않을 수 있습니다.');
-    status(recording.reason + result);
+    const files = recording.reason + recording.format + ' 파일 ' + recording.saved + '개';
+    const warning = recording.kakao ? '' : ' 이 브라우저의 녹화 형식은 카카오톡에서 지원되지 않을 수 있습니다.';
+    status(recording.saved ? files + '가 준비됐습니다.' + warning : recording.reason + '저장할 녹화 영상이 없습니다.');
     updateControls();
+    if (recording.saved) autoSaveRecording(recording, {files, warning});
 }
 
 function startSegment(recording) {
@@ -1226,7 +1238,15 @@ function startSegment(recording) {
     recording.pending++;
     recording.segment = segment;
     recorder.ondataavailable = event => { if (event.data.size) segment.chunks.push(event.data); };
-    recorder.onerror = () => stopRecording('녹화 중 오류가 발생했습니다. ');
+    recorder.onerror = () => {
+        // Remembered even when the recording is already stopping, so its files are not shared as if all went well.
+        recording.failed = true;
+        // A stop already under way keeps its reason; add that the last part may be missing or cut short.
+        if (recording.stopping && !recording.reason.includes('오류')) {
+            recording.reason += '녹화 중 오류가 발생해 마지막 파일이 빠지거나 불완전할 수 있습니다. ';
+        }
+        stopRecording('녹화 중 오류가 발생했습니다. ');
+    };
     recorder.onstop = () => finishSegment(recording, segment);
 }
 
@@ -1245,15 +1265,23 @@ function nextSegment(recording) {
 
 get('share').onclick = async () => {
     const files = savedFiles.map(saved => saved.file);
-    if (!files.length) return;
+    // Only one share sheet at a time; a second call would be refused while the first is open.
+    if (!files.length || sharing) return;
+    sharing = true;
+    // A late failure must not overwrite the status of a recording that started meanwhile.
+    const epoch = saveEpoch, first = savedFiles[0];
+    get('share').classList.remove('attention');
     // The share sheet is the only way into Photos, so say which entry saves the video while it is open.
     const tip = get('shareTip');
     tip.hidden = get('share').dataset.photos !== '1';
     try {
         await navigator.share({files});
     } catch (error) {
-        if (error.name !== 'AbortError') status('영상 공유를 열 수 없습니다. 다운로드 버튼으로 파일을 먼저 저장하세요.');
+        if (error.name !== 'AbortError' && epoch === saveEpoch && savedFiles[0] === first) {
+            status('영상 공유를 열 수 없습니다. 다운로드 버튼으로 파일을 먼저 저장하세요.');
+        }
     } finally {
+        sharing = false;
         tip.hidden = true;
     }
 };
@@ -1302,7 +1330,7 @@ async function freeName(folder, name) {
 
 get('saveFolder').onclick = async () => {
     const list = savedFiles.slice();
-    if (!list.length || savingFolder || session) return;
+    if (!list.length || savingFolder || session || startingRecording) return;
     // A recording started meanwhile owns the status line, so this save must not overwrite it.
     const epoch = saveEpoch;
     // Retry state (savedFolder, copyLeft, copyNext) belongs to the files, the status line to the recording.
@@ -1408,6 +1436,275 @@ get('saveFolder').onclick = async () => {
         updateSaveFolder();
     }
 };
+
+// Offered only where a stopped recording can reach the gallery or Photos with little or no tapping.
+function canAutoSave() {
+    if (inKakao) return false;
+    if (platform === 'android') return !!window.showDirectoryPicker;
+    return platform === 'ios' && !!(navigator.share && navigator.canShare);
+}
+
+function autoSaveOn() {
+    return !get('autoSaveLabel').hidden && get('autoSave').checked;
+}
+
+function setAutoSave(on) {
+    get('autoSave').checked = on;
+    try {
+        localStorage.setItem(autoSaveKey, on ? '1' : '0');
+    } catch {
+        // Private browsing may block storage. The choice still applies until the page closes.
+    }
+}
+
+// localStorage cannot hold a folder handle, so it is kept in IndexedDB to survive a reload.
+function folderStore(mode, use) {
+    return new Promise((resolve, reject) => {
+        const open = indexedDB.open('courtcam', 1);
+        open.onupgradeneeded = () => open.result.createObjectStore('folders');
+        open.onerror = () => reject(open.error);
+        open.onsuccess = () => {
+            const db = open.result;
+            try {
+                const transaction = db.transaction('folders', mode);
+                const request = use(transaction.objectStore('folders'));
+                transaction.oncomplete = () => {
+                    db.close();
+                    resolve(request.result);
+                };
+                transaction.onerror = transaction.onabort = () => {
+                    db.close();
+                    reject(transaction.error);
+                };
+            } catch (error) {
+                db.close();
+                reject(error);
+            }
+        };
+    });
+}
+
+get('autoSave').onchange = async () => {
+    if (!get('autoSave').checked) {
+        setAutoSave(false);
+        status('녹화 종료 시 자동 저장을 껐습니다.');
+        return;
+    }
+    if (platform === 'ios') {
+        setAutoSave(true);
+        status("녹화 종료를 누르면 공유 화면이 열립니다. iPhone은 여기서 '비디오 저장'을 눌러야 사진 앱에 저장됩니다.");
+        return;
+    }
+    // The folder is picked with this tap; after that, saving needs no tap until the page is reloaded.
+    pickingAutoFolder = true;
+    updateControls();
+    status('자동 저장할 폴더를 고르세요. Movies 또는 DCIM 폴더를 고르면 갤러리에 바로 보입니다.');
+    try {
+        const folder = await window.showDirectoryPicker({id: 'courtcam', mode: 'readwrite', startIn: 'videos'});
+        autoFolder = folder;
+        autoFolderLoaded = true;
+        setAutoSave(true);
+        // The choice id ties the stored folder to this choice; a reload uses the folder only if both match.
+        const choice = String(Date.now());
+        try {
+            localStorage.setItem(autoSaveKey + 'Folder', choice);
+        } catch {
+            // Without it no stored folder matches, so a reload asks for the folder again.
+        }
+        folderStore('readwrite', store => store.put({folder, choice}, 'autoFolder')).catch(() => {
+            // Kept in memory only. An older stored folder does not match the new choice id, so a reload ignores it.
+        });
+        status('녹화를 끝내면 ' + folder.name + ' 폴더에 자동 저장합니다.' +
+            (/^(movies|dcim|camera)$/i.test(folder.name) ? '' : ' Movies 또는 DCIM 폴더가 아니면 갤러리에 보이지 않을 수 있습니다.'));
+    } catch (error) {
+        setAutoSave(false);
+        status(error?.name === 'AbortError' ? '폴더를 고르지 않아 자동 저장을 껐습니다.' : '폴더를 열 수 없어 자동 저장을 껐습니다.');
+    } finally {
+        pickingAutoFolder = false;
+        updateControls();
+    }
+};
+
+// Called inside the record tap, before any other await: after a reload Android asks again, and only a tap may ask.
+async function autoFolderAccess() {
+    if (!autoFolder) {
+        if (!autoFolderLoaded) return {folder: null, note: ' 자동 저장 폴더를 아직 불러오지 못해 이번 녹화는 자동 저장하지 않습니다.'};
+        setAutoSave(false);
+        return {folder: null, note: ' 자동 저장할 폴더가 없어 자동 저장을 껐습니다. 체크박스를 다시 켜서 폴더를 고르세요.'};
+    }
+    const folder = autoFolder, mode = {mode: 'readwrite'};
+    // Browsers without the permission methods keep the access granted when the folder was picked.
+    if (!folder.queryPermission) return {folder, note: ''};
+    try {
+        if (await folder.queryPermission(mode) === 'granted') return {folder, note: ''};
+        status('자동 저장 폴더의 저장 권한을 허용해 주세요.');
+        if (await folder.requestPermission(mode) === 'granted') return {folder, note: ''};
+    } catch {
+        // Treated as refused; the recording itself does not depend on it.
+    }
+    return {folder: null, note: ' 자동 저장 폴더 권한이 없어 이번 녹화는 자동 저장하지 않습니다.'};
+}
+
+// message.files: "<reason><format> 파일 N개"; message.warning: the format warning, kept in every status.
+function autoSaveRecording(recording, message) {
+    const list = savedFiles.slice();
+    if (recording.autoFolder) saveToAutoFolder(recording.autoFolder, list, message);
+    else if (recording.autoShare) shareToPhotos(recording, list, message);
+    else if (recording.autoNote && savedFiles.includes(list[0])) {
+        // The reason auto-save was skipped was shown at the start; repeat it when the user comes back.
+        status(message.files + '가 준비됐습니다.' + recording.autoNote.replace('않습니다', '않았습니다') +
+            " '갤러리 폴더에 저장'이나 다운로드 버튼으로 저장하세요." + message.warning);
+    }
+}
+
+async function saveToAutoFolder(folder, list, message) {
+    autoSaving = true;
+    updateControls();
+    try {
+        await writeAutoFolder(folder, list, message);
+    } finally {
+        autoSaving = false;
+        updateControls();
+    }
+}
+
+async function writeAutoFolder(folder, list, message) {
+    const epoch = saveEpoch;
+    const current = () => savedFiles.includes(list[0]);
+    const mine = () => epoch === saveEpoch && current();
+    const partName = item => list.length > 1 ? item.part + '부' : '파일';
+    const names = items => items.map(partName).join(', ');
+    // A manual save of the previous files may still be running; one folder save at a time keeps "stored" right.
+    if (savingFolder && mine()) status(message.files + '가 준비됐습니다. 진행 중인 저장이 끝나면 자동 저장합니다…' + message.warning);
+    while (savingFolder) await new Promise(resolve => setTimeout(resolve, 200));
+    savingFolder = true;
+    updateSaveFolder();
+    try {
+        // A manual save may have slipped in while waiting; do not save the same parts into that folder twice.
+        let same = false;
+        try {
+            same = current() && !!savedFolder && await savedFolder.isSameEntry(folder);
+        } catch {
+            // Treat an unknown folder as a new one.
+        }
+        if (!same) {
+            for (const item of list) item.stored = false;
+            if (current()) {
+                savedFolder = folder;
+                copyLeft = null;
+            }
+        }
+        const targets = list.filter(item => !item.stored);
+        if (mine()) status(message.files + '를 ' + folder.name + ' 폴더에 자동 저장 중입니다…' + message.warning);
+        const done = [];
+        try {
+            await withSaveLock(async () => {
+                for (const saved of targets) {
+                    try {
+                        const name = await freeName(folder, saved.file.name);
+                        const handle = await folder.getFileHandle(name, {create: true});
+                        try {
+                            await writeFile(handle, saved.file);
+                        } catch (error) {
+                            // Still under the lock, so the file at this name is the one just made here.
+                            try {
+                                await folder.removeEntry(name);
+                            } catch {
+                                // Leave it; the save error is what matters.
+                            }
+                            throw error;
+                        }
+                        saved.stored = true;
+                        done.push(saved);
+                    } catch {
+                        // Go on with the other parts; the status names the ones that failed.
+                    }
+                }
+            });
+        } catch {
+            // The lock itself failed; every part not done is reported below.
+        }
+        const failed = targets.filter(item => !done.includes(item));
+        if (!mine()) return;
+        if (!targets.length) {
+            status(message.files + '는 이미 ' + folder.name + ' 폴더에 저장돼 있습니다.' + message.warning);
+        } else if (!failed.length) {
+            status(message.files + '를 ' + folder.name + ' 폴더에 자동 저장했습니다.' + message.warning);
+        } else {
+            status(message.files + '가 준비됐습니다. ' + (done.length ? particle(names(done), '은', '는') + ' 자동 저장했지만 ' : '') +
+                particle(names(failed), '을', '를') + " 자동 저장하지 못했습니다. '갤러리 폴더에 저장'이나 다운로드 버튼으로 저장하세요." +
+                message.warning);
+        }
+    } finally {
+        savingFolder = false;
+        updateSaveFolder();
+    }
+}
+
+// iOS puts a video in Photos only through the share sheet's "Save Video", so open it right after the stop tap.
+function shareToPhotos(recording, list, message) {
+    const button = get('share');
+    const epoch = saveEpoch;
+    if (button.hidden || button.dataset.photos !== '1') {
+        // Not an MP4 the share sheet can put in Photos (or no file sharing): only the downloads remain.
+        if (epoch === saveEpoch && savedFiles.includes(list[0])) {
+            status(message.files + '가 준비됐습니다. 이 영상은 사진 앱으로 보낼 수 없어 다운로드 버튼으로 저장하세요.' + message.warning);
+        }
+        return;
+    }
+    const askTap = () => {
+        if (!savedFiles.includes(list[0])) return;
+        button.classList.add('attention');
+        if (epoch === saveEpoch) {
+            status(message.files + "가 준비됐습니다. '사진 앱에 저장'을 누른 뒤 '비디오 저장'을 고르세요." + message.warning);
+        }
+    };
+    // Only a stop tap gives the user activation the share sheet needs; other stops would be refused.
+    if (!recording.byButton || recording.failed || document.hidden || sharing) {
+        askTap();
+        return;
+    }
+    const tip = get('shareTip');
+    tip.hidden = false;
+    sharing = true;
+    let sheet;
+    try {
+        // No await before this call, so as much of the stop tap's activation as possible is left.
+        sheet = navigator.share({files: list.map(saved => saved.file)});
+    } catch (error) {
+        sheet = Promise.reject(error);
+    }
+    sheet.catch(error => {
+        // AbortError: the user closed the sheet. Anything else (an expired tap) needs the button.
+        if (error?.name !== 'AbortError') askTap();
+    }).finally(() => {
+        sharing = false;
+        tip.hidden = true;
+    });
+}
+
+if (canAutoSave()) {
+    get('autoSaveLabel').hidden = false;
+    try {
+        get('autoSave').checked = localStorage.getItem(autoSaveKey) === '1';
+    } catch {
+        get('autoSave').checked = false;
+    }
+    if (platform === 'android') {
+        folderStore('readonly', store => store.get('autoFolder')).then(saved => {
+            let choice = null;
+            try {
+                choice = localStorage.getItem(autoSaveKey + 'Folder');
+            } catch {
+                // No match possible; the folder is picked again.
+            }
+            // An older choice (its save did not finish) must not take the place of the latest one.
+            if (!autoFolder && saved?.folder?.kind === 'directory' && choice && saved.choice === choice) autoFolder = saved.folder;
+        }).catch(() => {
+            // No IndexedDB: the folder is picked again when recording starts.
+        }).finally(() => { autoFolderLoaded = true; });
+    }
+}
 // KakaoTalk's in-app browser saves files unreliably, so offer the phone's own browser.
 const externalKey = 'courtcam.openExternal';
 let externalTimer = null;
@@ -1525,6 +1822,8 @@ function createRecorder(stream, hasAudio) {
 
 get('record').onclick = async () => {
     if (session) {
+        // iOS auto-save opens the share sheet only after this tap, not after other stops.
+        if (!session.stopping) session.byButton = true;
         stopRecording();
         return;
     }
@@ -1535,6 +1834,8 @@ get('record').onclick = async () => {
         return;
     }
     startingRecording = true;
+    // From this tap the status line belongs to the new recording, also while it waits for permissions.
+    saveEpoch++;
     updateControls();
     const generation = mediaGeneration;
     let micStream, canvasStream, silent = false;
@@ -1543,6 +1844,9 @@ get('record').onclick = async () => {
         micStream?.getTracks().forEach(track => track.stop());
     };
     try {
+        // The folder permission prompt needs this tap, so it comes before the microphone prompt.
+        const auto = platform === 'android' && autoSaveOn() ? await autoFolderAccess() : {folder: null, note: ''};
+        const autoShare = platform === 'ios' && autoSaveOn();
         if (source === 'camera' && get('mic').checked) {
             status('마이크 권한을 기다리는 중입니다.');
             try {
@@ -1560,14 +1864,14 @@ get('record').onclick = async () => {
         const input = new MediaStream([...canvasStream.getVideoTracks(), ...(micStream?.getAudioTracks() ?? [])]);
         const hasAudio = input.getAudioTracks().length > 0;
         const recording = {input, hasAudio, release, started: new Date(), part: 0, pending: 0, saved: 0,
-            segment: null, timer: null, reason: '', stopping: false, kakao: false, format: ''};
+            segment: null, timer: null, reason: '', stopping: false, kakao: false, format: '',
+            autoFolder: auto.folder, autoShare, autoNote: auto.note, byButton: false};
         startSegment(recording);
         session = recording;
-        saveEpoch++;
         recording.timer = setInterval(() => nextSegment(recording), segmentLength);
         keepAwake();
         status((silent ? '마이크를 사용할 수 없어 소리 없이 녹화합니다.' : '디지털 줌 화면을 녹화 중입니다.') +
-            ' 12분마다 파일이 나뉘어 저장됩니다. 녹화 종료를 누르면 그때까지 저장됩니다.');
+            ' 12분마다 파일이 나뉘어 저장됩니다. 녹화 종료를 누르면 그때까지 저장됩니다.' + auto.note);
     } catch {
         release();
         status('녹화를 시작할 수 없습니다.');
